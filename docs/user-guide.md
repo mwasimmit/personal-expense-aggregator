@@ -1,0 +1,264 @@
+# User guide
+
+Step-by-step installation and daily use. Written for Windows first; macOS and
+Linux commands are the same apart from the virtual-environment activation line.
+
+1. [What you need](#1-what-you-need)
+2. [Install](#2-install)
+3. [Get an app password for your email](#3-get-an-app-password-for-your-email)
+4. [First-time setup](#4-first-time-setup)
+5. [Daily use](#5-daily-use)
+6. [Fetch automatically](#6-fetch-automatically)
+7. [Adding transactions that are not in email](#7-adding-transactions-that-are-not-in-email)
+8. [Categories, budgets and teaching the app](#8-categories-budgets-and-teaching-the-app)
+9. [Exporting to Excel](#9-exporting-to-excel)
+10. [Your data, backup and privacy](#10-your-data-backup-and-privacy)
+
+## 1. What you need
+
+| | Minimum | Recommended |
+|---|---|---|
+| RAM | 8 GB | 16 GB |
+| CPU | any 64-bit, 4 cores | Core i5/i7 or Ryzen 5/7 |
+| GPU | not needed | not needed |
+| Disk | 4 GB free (model ~2 GB) | |
+| Software | Python 3.10+, Ollama, Git | |
+
+A GPU is **not** required. With a CPU only, known banks (regex profiles) are
+processed instantly. Unknown formats take about 15–25 seconds each with
+`qwen2.5:3b`.
+
+## 2. Install
+
+### 2.1 Python
+Download Python 3.10 or newer from <https://www.python.org/downloads/>. During
+installation tick **"Add python.exe to PATH"**.
+
+### 2.2 Ollama and a model
+1. Install Ollama from <https://ollama.com/download> and start it (it runs in the tray).
+2. Download the default model (about 1.9 GB):
+
+```powershell
+ollama pull qwen2.5:3b
+```
+
+Other good choices on a CPU-only laptop: `llama3.2:3b` (similar) and `qwen3:4b`
+(slightly smarter, slower).
+
+### 2.3 The app
+Put the project in a **short path** such as `C:\code`. Very long folder paths
+cause "filename too long" errors on Windows.
+
+```powershell
+cd C:\code
+git clone https://github.com/mwasimmit/personal-expense-aggregator.git
+cd personal-expense-aggregator
+```
+
+Then either run the setup script, which does the steps below for you:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+```
+
+...or do it by hand:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e .
+```
+
+(macOS/Linux: `source .venv/bin/activate`.)
+
+## 3. Get an app password for your email
+
+The app logs in to your mailbox with **IMAP** and an **app password**: a
+separate password that only works for mail apps and can be revoked any time.
+Never use your normal password.
+
+**Gmail**
+1. Turn on 2-Step Verification: Google Account → Security.
+2. Open <https://myaccount.google.com/apppasswords>, create one named
+   `expense-agg` and copy the 16-character password.
+3. IMAP is on by default for Gmail.
+
+**Yahoo Mail**: Account security → Generate app password.
+
+**iCloud**: <https://account.apple.com> → Sign-In and Security → App-Specific Passwords.
+
+**Outlook.com / Hotmail**: Microsoft has been switching personal accounts to
+OAuth-only IMAP, so app passwords may not work. If login fails, forward your
+bank alerts to a Gmail address, or use the "Paste an SMS or email" page.
+
+**Find your bank's sender address.** Open one alert email and look at the
+**From** address, e.g. `something@meezanbank.com`. You will enter this address
+(or just the domain `meezanbank.com`) during setup. The app reads only mail
+from these senders.
+
+## 4. First-time setup
+
+```powershell
+expense-agg init
+```
+
+The wizard asks for:
+
+1. **Currency**: e.g. `PKR`.
+2. **Model**: offers to download it if it is missing.
+3. **Email**: provider, address, app password (saved to Windows Credential
+   Manager), bank sender address(es), and how many days back to read on the
+   first run.
+
+Then check that everything works:
+
+```powershell
+expense-agg doctor --email
+```
+
+Every row should say OK. The table tells you how to fix anything that fails.
+See also [troubleshooting.md](troubleshooting.md).
+
+## 5. Daily use
+
+```powershell
+expense-agg dashboard
+```
+
+Your browser opens the dashboard. Its pages:
+
+* **Overview**: KPIs and charts for the selected month.
+* **Transactions**: search and filter; change a category in the table and press
+  *Save changes*. The app remembers it for that merchant.
+* **Review**: transactions the agent was unsure about. Pick a category and
+  press Save.
+* **Add**: a manual form, or paste an SMS/email.
+* **Import**: CSV/Excel bank statements.
+* **Ask**: questions in plain English, e.g. *"How much did I spend on food
+  this month?"*.
+* **Settings**: email, model, categories and budgets, bank profiles, and the
+  data folder.
+
+To fetch new alerts, press **Settings → Email → Fetch new emails now**, or
+use the terminal:
+
+```powershell
+expense-agg fetch
+```
+
+If something needs your review, `fetch` tells you. You can answer in the
+terminal with `expense-agg review`.
+
+**What `fetch` does for you:**
+
+* **Checks Ollama first.** If Ollama is not running, known-bank emails are
+  still processed (regex); the others are kept and **retried on the next
+  run**, up to 3 times. Nothing is lost.
+* **Skips non-transactions** (OTPs, promotions) and **duplicates** (the same
+  alert twice, forwarded copies).
+* **Learns new banks.** After 3 emails from an unknown bank, it suggests a
+  bank profile. Accept it in Settings → Bank profiles and that bank's emails
+  no longer need the LLM.
+
+All commands: `expense-agg --help`.
+
+| Command | What it does |
+|---|---|
+| `init` | Setup wizard |
+| `doctor [--email] [--skip-llm]` | Check everything |
+| `fetch [--since YYYY-MM-DD]` | Read new bank emails |
+| `watch --every 15` | Fetch every 15 minutes until stopped |
+| `review` | Answer the review queue in the terminal |
+| `add 850 "Corner Cafe" --category "Food & Dining"` | Add a transaction |
+| `parse alert.txt` | Process one saved email/SMS text file |
+| `import statement.csv` | Import a CSV/Excel file |
+| `export report.xlsx` | Excel workbook with report sheets (or `.csv`) |
+| `ask "question"` | Ask the Q&A agent |
+| `dashboard` | Open the dashboard |
+| `profile list / test / draft` | Manage bank profiles |
+| `profile suggestions` | Accept/reject profiles the agent learned |
+| `profile suggest` | Draft profiles now for senders with 3+ LLM-read emails |
+| `graph` | Print the pipeline graph (Mermaid) |
+
+## 6. Fetch automatically
+
+**Option A: keep a window open**
+
+```powershell
+expense-agg watch --every 15
+```
+
+**Option B: Windows Task Scheduler** (runs even when no window is open)
+
+1. Find the full path of the command:
+
+```powershell
+(Get-Command expense-agg).Source
+```
+
+2. Create a task that runs every 30 minutes:
+
+```powershell
+schtasks /Create /TN "ExpenseAggFetch" /SC MINUTE /MO 30 /TR "\"C:\code\personal-expense-aggregator\.venv\Scripts\expense-agg.exe\" fetch"
+```
+
+(Replace the path with the one from step 1. Remove the task with
+`schtasks /Delete /TN ExpenseAggFetch`.)
+
+**macOS/Linux:** add a cron line such as
+`*/30 * * * * /path/to/.venv/bin/expense-agg fetch`.
+
+## 7. Adding transactions that are not in email
+
+* **Cash and other banks**: dashboard → **Add** → *Fill a form*. Leave the
+  category on *(auto-detect)* to let the agent choose.
+* **SMS-only banks**: dashboard → **Add** → *Paste an SMS or email*.
+* **Many at once**: dashboard → **Import**, or `expense-agg import file.csv`.
+  Download the template from the Import page. Bank statements with separate
+  *Debit* and *Credit* columns are supported, and columns are matched by name.
+  Importing the same file twice adds nothing.
+
+## 8. Categories, budgets and teaching the app
+
+**Settings → Categories** lets you:
+
+* **Add or rename categories.** Pick a *kind*: `expense` (money out), `income`
+  (money in) or `transfer` (moving your own money; excluded from totals).
+* **Edit keywords**, e.g. add `savour` to *Food & Dining*. Keywords are matched
+  as whole words in the merchant name and description, then in the payment
+  mode.
+* **Set a monthly budget.** Budget bars appear on the Overview page.
+* **Write a good description.** It is what the LLM reads when it has to guess.
+
+Every time you pick a category in the Review page or change one in the
+Transactions table, the app remembers the merchant. Next time it is
+categorized instantly, without asking and without the LLM.
+
+## 9. Exporting to Excel
+
+```powershell
+expense-agg export expenses.xlsx --month 2026-11
+```
+
+The workbook has these sheets: *Transactions*, *Monthly Summary*, *By
+Category (all time)*, *By Category <month>*, *Top Merchants* and *Budget
+<month>*. It opens in Excel, LibreOffice Calc or Google Sheets (File →
+Import). The **Transactions** page also has download buttons.
+
+## 10. Your data, backup and privacy
+
+* **Where:** `%LOCALAPPDATA%\expense-agg\` on Windows (shown in Settings → Data
+  and by `doctor`). On macOS it is `~/Library/Application Support/expense-agg`
+  and on Linux `~/.local/share/expense-agg`.
+  * `config.yaml`: settings (no passwords)
+  * `expenses.db`: your transactions
+  * `checkpoints.db`: paused review conversations
+  * `profiles/`: your own bank profiles
+* **Backup:** copy that folder.
+* **Start over:** delete that folder.
+* **Separate books** (e.g. personal and business): set
+  `EXPENSE_AGG_HOME` to another folder before running a command.
+* **Privacy:** no telemetry and no cloud calls. The LLM runs in Ollama on your
+  machine. Your email password is stored in Windows Credential Manager (macOS
+  Keychain / Linux Secret Service), never in a file. The mailbox is opened
+  read-only.

@@ -1,0 +1,537 @@
+"""Streamlit dashboard. Start with:  expense-agg dashboard
+
+Pages: Overview, Transactions, Review, Add, Import, Ask, Settings.
+All numbers come from expense_agg.analytics; all writes go through the
+LangGraph pipeline or the Store, never raw SQL here.
+"""
+
+from __future__ import annotations
+
+import io
+from datetime import date, datetime
+
+import pandas as pd
+import streamlit as st
+
+from expense_agg import analytics as an
+from expense_agg.config import EMAIL_PRESETS, app_home, load_config, save_config
+from expense_agg.dashboard import charts
+from expense_agg.export import clean_transactions, export_excel
+from expense_agg.graph import summarize_result
+from expense_agg.models import MODES, merchant_key
+from expense_agg.pipeline import Pipeline
+
+st.set_page_config(page_title="Expense Aggregator", page_icon=":material/account_balance_wallet:", layout="wide")
+
+
+@st.cache_resource
+def get_pipeline() -> Pipeline:
+    return Pipeline()
+
+
+def reset_pipeline() -> None:
+    get_pipeline.clear()
+
+
+P = get_pipeline()
+CFG = P.cfg
+CUR = CFG.currency
+
+
+def money(x: float) -> str:
+    return f"{CUR} {x:,.0f}"
+
+
+def compact(x: float) -> str:
+    """190450 -> '190.5k' so KPI tiles never truncate."""
+    sign, x = ("-" if x < 0 else ""), abs(x)
+    if x >= 1_000_000:
+        return f"{sign}{x / 1_000_000:.2f}M"
+    if x >= 10_000:
+        return f"{sign}{x / 1_000:.1f}k"
+    return f"{sign}{x:,.0f}"
+
+
+def frame() -> pd.DataFrame:
+    return an.load_frame(P.store)
+
+
+def ranked_category_colors(df: pd.DataFrame) -> dict[str, str]:
+    ranked = an.by_category(df)["category"].tolist() if not df.empty else []
+    return charts.category_colors(ranked)
+
+
+# ================================================================ Overview
+def overview():
+    df = frame()
+    pending = len(P.pending_reviews())
+    st.title("Overview")
+    if pending:
+        st.warning(f"{pending} transaction(s) are waiting for you to confirm a category.", icon=":material/rule:")
+        st.page_link(PAGES["review"], label="Open review queue", icon=":material/arrow_forward:")
+    if n_sugg := len(P.store.list_suggestions("pending")):
+        st.info(f"{n_sugg} new bank profile(s) drafted by the agent are waiting for approval.",
+                icon=":material/auto_fix_high:")
+        st.page_link(PAGES["settings"], label="Review in Settings -> Bank profiles", icon=":material/arrow_forward:")
+    if df.empty:
+        st.info("No transactions yet. Fetch your emails (Settings -> Email), add one by hand, or import a file.")
+        return
+
+    this_month = date.today().strftime("%Y-%m")
+    months = sorted(set(df["month"]) | {this_month}, reverse=True)
+    month = st.selectbox("Month", months, index=0, label_visibility="collapsed")
+    k = an.kpis(df, month)
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric(f"Spent ({CUR})", compact(k["spend"]),
+              delta=f"{k['change_pct']:+.0f}% vs last month" if k["change_pct"] is not None else None,
+              delta_color="inverse", border=True, help=money(k["spend"]))
+    c2.metric(f"Received ({CUR})", compact(k["income"]), border=True, help=money(k["income"]))
+    c3.metric(f"Net ({CUR})", compact(k["net"]), border=True, help="Received minus spent: " + money(k["net"]))
+    c4.metric(f"Per day ({CUR})", compact(k["daily_average"]), border=True, help="Average spending per day")
+
+    colors = ranked_category_colors(df)
+    left, right = st.columns(2)
+    with left:
+        st.subheader("Where the money went")
+        by_cat = an.by_category(df, month)
+        if by_cat.empty:
+            st.caption("No spending this month.")
+        else:
+            st.plotly_chart(charts.category_bars(by_cat, colors, CUR), use_container_width=True, theme="streamlit")
+    with right:
+        st.subheader("Received vs spent, last 12 months")
+        st.plotly_chart(charts.income_vs_spending(an.monthly_totals(df, 12), CUR),
+                        use_container_width=True, theme="streamlit")
+
+    st.subheader("Spending by category, last 6 months")
+    st.plotly_chart(charts.category_trend(an.category_by_month(df, 6), colors, CUR),
+                    use_container_width=True, theme="streamlit")
+
+    left, right = st.columns(2)
+    with left:
+        st.subheader("Top merchants")
+        tm = an.top_merchants(df, month, 10)
+        if not tm.empty:
+            st.plotly_chart(charts.single_series_bars(tm, "merchant", "total", CUR, horizontal=True,
+                                                      height=max(220, 30 * len(tm) + 40)),
+                            use_container_width=True, theme="streamlit")
+    with right:
+        st.subheader("By payment method")
+        src = an.by_source(df, month)
+        if not src.empty:
+            src_mode = src.groupby("mode")["amount"].sum().reset_index()
+            st.plotly_chart(charts.single_series_bars(src_mode, "mode", "amount", CUR, horizontal=True,
+                                                      height=max(220, 34 * len(src_mode) + 40)),
+                            use_container_width=True, theme="streamlit")
+
+    left, right = st.columns(2)
+    with left:
+        st.subheader("Spending by day of week (all time)")
+        st.plotly_chart(charts.single_series_bars(an.weekday_pattern(df), "weekday", "amount", CUR),
+                        use_container_width=True, theme="streamlit")
+    with right:
+        st.subheader(f"Budgets, {month}")
+        budgets = an.budget_status(df, P.store.list_categories(), month)
+        if budgets.empty:
+            st.caption("No budgets set. Add monthly budgets in Settings -> Categories.")
+        for _, b in budgets.iterrows():
+            over = b["spent"] > b["budget"]
+            label = f"**{b['category']}**: {money(b['spent'])} of {money(b['budget'])}"
+            label += "  :red[over budget]" if over else f"  ({b['used_pct']:.0f}%)"
+            st.markdown(label)
+            st.progress(min(1.0, b["spent"] / b["budget"]))
+
+    unusual = an.unusual_transactions(df)
+    if not unusual.empty:
+        st.subheader("Unusually large spending")
+        st.caption("More than 2 standard deviations above the normal amount for its category.")
+        st.dataframe(clean_transactions(unusual)[["txn_date", "amount", "category", "merchant", "mode"]],
+                     hide_index=True, use_container_width=True)
+
+
+# ============================================================ Transactions
+def transactions():
+    st.title("Transactions")
+    df = frame()
+    if df.empty:
+        st.info("No transactions yet.")
+        return
+    names = P.store.category_names()
+    f1, f2, f3, f4 = st.columns([2, 2, 1, 2])
+    lo, hi = df["txn_date"].min().date(), df["txn_date"].max().date()
+    dates = f1.date_input("Dates", (lo, hi), min_value=lo, max_value=hi)
+    cats = f2.multiselect("Categories", names)
+    direction = f3.selectbox("Type", ["All", "debit", "credit"])
+    search = f4.text_input("Search merchant / description")
+
+    view = df
+    if isinstance(dates, tuple) and len(dates) == 2:
+        view = view[(view["txn_date"].dt.date >= dates[0]) & (view["txn_date"].dt.date <= dates[1])]
+    if cats:
+        view = view[view["category"].isin(cats)]
+    if direction != "All":
+        view = view[view["direction"] == direction]
+    if search:
+        hay = view["merchant"].fillna("") + " " + view["description"].fillna("") + " " + view["mode"].fillna("")
+        view = view[hay.str.contains(search, case=False, regex=False)]
+
+    st.caption(f"{len(view)} transactions - spent {money(an.spending(view)['amount'].sum())}, "
+               f"received {money(an.income(view)['amount'].sum())}")
+    table = view[["id", "txn_date", "txn_time", "direction", "amount", "category", "merchant", "mode",
+                  "account", "origin", "category_source", "notes"]].copy()
+    for col in ("txn_time", "account", "notes", "mode"):
+        table[col] = table[col].fillna("")
+    table.insert(0, "delete", False)
+    edited = st.data_editor(
+        table, hide_index=True, use_container_width=True, key="txn_editor",
+        disabled=["id", "txn_date", "txn_time", "direction", "amount", "account", "origin", "category_source"],
+        column_config={
+            "id": None,
+            "delete": st.column_config.CheckboxColumn("Delete", width="small"),
+            "txn_date": st.column_config.DateColumn("Date", format="DD MMM YYYY"),
+            "txn_time": "Time",
+            "direction": "Type",
+            "merchant": "Merchant",
+            "mode": "Paid with",
+            "account": "Account",
+            "origin": "Source",
+            "notes": "Notes",
+            "amount": st.column_config.NumberColumn(f"Amount ({CUR})", format="%,.2f"),
+            "category": st.column_config.SelectboxColumn("Category", options=names, required=True),
+            "category_source": st.column_config.TextColumn("Categorized by", help="user, memory, rule, llm"),
+        },
+    )
+    c1, c2, c3, _ = st.columns([1, 1, 1, 3])
+    if c1.button("Save changes", type="primary"):
+        changed = 0
+        before = table.set_index("id")
+        for _, row in edited.iterrows():
+            old = before.loc[row["id"]]
+            if row["delete"]:
+                P.store.delete_transaction(row["id"])
+                changed += 1
+                continue
+            updates = {}
+            if row["category"] != old["category"]:
+                updates.update(category=row["category"], category_source="user", category_confidence=1.0,
+                               category_reason="changed by you")
+                P.store.remember(merchant_key(row["merchant"], row["mode"]), row["category"])
+            if (row["merchant"] or None) != (old["merchant"] or None):
+                updates["merchant"] = row["merchant"]
+            if (row["notes"] or None) != (old["notes"] or None):
+                updates["notes"] = row["notes"] or None
+            if updates:
+                P.store.update_transaction(row["id"], **updates)
+                changed += 1
+        st.success(f"Saved {changed} change(s). Category changes are remembered for next time.")
+        st.rerun()
+    c2.download_button("Download CSV", clean_transactions(view).to_csv(index=False).encode("utf-8-sig"),
+                       "transactions.csv", "text/csv")
+    buf = io.BytesIO()
+    export_excel(P.store, buf)
+    c3.download_button("Download Excel report", buf.getvalue(), "expenses.xlsx",
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+# ================================================================== Review
+def review():
+    st.title("Review queue")
+    st.caption("The agent was not confident about these. Your answer is saved and remembered for this merchant.")
+    items = P.pending_reviews()
+    if not items:
+        st.success("Nothing to review.")
+        return
+    for item in items:
+        t = item["transaction"]
+        with st.container(border=True):
+            a, b = st.columns([3, 2])
+            a.markdown(f"**{t.get('merchant') or t.get('mode') or 'Unknown'}** - "
+                       f"{t['currency']} {t['amount']:,.2f} ({t['direction']})  \n"
+                       f"{t['txn_date']} {t.get('txn_time') or ''} - {t.get('mode') or ''} {t.get('account') or ''}")
+            a.caption(f"Suggestion: {item['suggested_category']} - {item.get('reason') or ''}")
+            choices = item["choices"]
+            idx = choices.index(item["suggested_category"]) if item["suggested_category"] in choices else 0
+            choice = b.selectbox("Category", choices, index=idx, key=f"c_{item['thread_id']}")
+            s, d = b.columns(2)
+            if s.button("Save", key=f"s_{item['thread_id']}", type="primary", use_container_width=True):
+                P.resolve_review(item["thread_id"], category=choice)
+                st.rerun()
+            if d.button("Discard", key=f"d_{item['thread_id']}", use_container_width=True):
+                P.resolve_review(item["thread_id"], discard=True)
+                st.rerun()
+
+
+# ===================================================================== Add
+def add():
+    st.title("Add a transaction")
+    tab_form, tab_paste = st.tabs(["Fill a form", "Paste an SMS or email"])
+    with tab_form:
+        with st.form("manual", clear_on_submit=True):
+            c1, c2, c3 = st.columns(3)
+            d = c1.date_input("Date", date.today())
+            t = c2.time_input("Time", datetime.now().time().replace(second=0, microsecond=0))
+            amount = c3.number_input(f"Amount ({CUR})", min_value=0.0, step=100.0, format="%.2f")
+            c1, c2, c3 = st.columns(3)
+            direction = c1.radio("Type", ["debit", "credit"], horizontal=True,
+                                 format_func=lambda x: "Spent" if x == "debit" else "Received")
+            merchant = c2.text_input("Merchant / payee", placeholder="e.g. Corner Cafe")
+            mode = c3.selectbox("Paid with", MODES, index=MODES.index("Cash"))
+            c1, c2 = st.columns(2)
+            category = c1.selectbox("Category", ["(auto-detect)"] + P.store.category_names())
+            account = c2.text_input("Account / card (optional)")
+            notes = st.text_input("Notes (optional)")
+            if st.form_submit_button("Add", type="primary"):
+                if amount <= 0:
+                    st.error("Amount must be greater than zero.")
+                else:
+                    fields = {"txn_date": d.isoformat(), "txn_time": t.strftime("%H:%M"), "amount": amount,
+                              "direction": direction, "merchant": merchant or None, "mode": mode,
+                              "account": account or None, "notes": notes or None,
+                              "category": None if category == "(auto-detect)" else category}
+                    with st.spinner("Categorizing..."):
+                        result = P.add_manual({k: v for k, v in fields.items() if v is not None})
+                    show_result(result)
+    with tab_paste:
+        st.caption("For banks that only send SMS: paste the message, the agent extracts the details.")
+        text = st.text_area("Message text", height=180)
+        if st.button("Process message", type="primary", disabled=not text.strip()):
+            with st.spinner("Reading the message (the local model can take ~30s on CPU)..."):
+                result = P.process_text(text, origin="manual")
+            show_result(result)
+
+
+def show_result(result: dict) -> None:
+    status = result.get("status")
+    msg = summarize_result(result)
+    if status == "stored":
+        st.success(msg)
+    elif status == "pending_review":
+        st.warning("Added to the review queue - the agent is not sure about the category.")
+    elif status in ("duplicate", "already_processed"):
+        st.info("This transaction is already saved.")
+    else:
+        st.error(f"{msg} {'; '.join(result.get('errors') or [])}")
+    with st.expander("What the agent did"):
+        st.write(result.get("trace") or [])
+
+
+# ================================================================== Import
+def import_page():
+    from expense_agg.importers import TARGET_FIELDS, guess_mapping, import_frame, template_frame
+
+    st.title("Import from a file")
+    st.download_button("Download a template CSV", template_frame().to_csv(index=False).encode("utf-8-sig"),
+                       "expense_template.csv", "text/csv")
+    up = st.file_uploader("CSV or Excel file (bank statement or your own sheet)", type=["csv", "xlsx", "xls"])
+    if not up:
+        return
+    df = pd.read_excel(up) if up.name.lower().endswith(("xlsx", "xls")) else pd.read_csv(up)
+    st.dataframe(df.head(10), use_container_width=True)
+    st.subheader("Match the columns")
+    guessed = guess_mapping(list(df.columns))
+    options = ["(none)"] + list(df.columns)
+    mapping = {}
+    cols = st.columns(4)
+    for i, field in enumerate(TARGET_FIELDS):
+        default = guessed.get(field, "(none)")
+        choice = cols[i % 4].selectbox(field, options, index=options.index(default), key=f"map_{field}")
+        if choice != "(none)":
+            mapping[field] = choice
+    dayfirst = st.checkbox("Dates are day-first (26/11/2026)", value=True)
+    if st.button("Import", type="primary"):
+        if "txn_date" not in mapping or not ({"amount", "debit_amount", "credit_amount"} & set(mapping)):
+            st.error("Choose at least a date column and an amount (or debit/credit) column.")
+            return
+        bar = st.progress(0.0)
+        counts = import_frame(P, df, mapping, dayfirst, progress=lambda i, n: bar.progress(i / n))
+        st.success(f"Done: {counts}")
+
+
+# ===================================================================== Ask
+def ask_page():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from expense_agg.assistant import ask
+
+    st.title("Ask about your money")
+    st.caption("A local tool-calling agent. It reads exact figures from your data; nothing leaves your computer.")
+    history = st.session_state.setdefault("chat", [])
+    for m in history:
+        if isinstance(m, (HumanMessage, AIMessage)) and m.content:
+            st.chat_message("user" if isinstance(m, HumanMessage) else "assistant").write(m.content)
+    if not history:
+        st.caption("Try: *How much did I spend on food this month?* - *Which merchants cost me the most?* - "
+                   "*Compare my spending over the last 3 months.*")
+    if q := st.chat_input("Your question"):
+        st.chat_message("user").write(q)
+        with st.chat_message("assistant"), st.spinner("Thinking..."):
+            try:
+                answer, msgs = ask(CFG, P.store, q, history[-10:])
+                st.session_state["chat"] = msgs
+                st.write(answer)
+            except Exception as exc:
+                st.error(f"The model could not answer: {exc}")
+
+
+# ================================================================ Settings
+def settings():
+    from expense_agg.credentials import IMAP_PASSWORD, get_secret, set_secret
+    from expense_agg.email_client import fetch_and_process, test_connection
+    from expense_agg.llm import ollama_installed_models
+
+    st.title("Settings")
+    cfg = load_config()
+    t_email, t_model, t_cat, t_prof, t_data = st.tabs(["Email", "Model", "Categories", "Bank profiles", "Data"])
+
+    with t_email:
+        st.caption("Read-only IMAP access. Use an app password; it is stored in your OS keyring, not in a file.")
+        provider = st.selectbox("Provider", list(EMAIL_PRESETS) + ["other"],
+                                index=next((i for i, (k, v) in enumerate(EMAIL_PRESETS.items())
+                                            if v[0] == cfg.email.imap_host), len(EMAIL_PRESETS)))
+        host, port = EMAIL_PRESETS.get(provider, (cfg.email.imap_host, cfg.email.imap_port))
+        c1, c2 = st.columns([3, 1])
+        host = c1.text_input("IMAP server", host, disabled=provider != "other")
+        port = c2.number_input("Port", value=port, disabled=provider != "other")
+        username = st.text_input("Email address", cfg.email.username)
+        has_pw = bool(get_secret(IMAP_PASSWORD))
+        password = st.text_input("App password", type="password",
+                                 placeholder="(saved - leave empty to keep)" if has_pw else "")
+        senders = st.text_input("Bank sender addresses or domains (comma separated)", ", ".join(cfg.email.senders),
+                                help="Only emails from these senders are read, e.g. meezanbank.com")
+        lookback = st.number_input("First run: read emails from the last N days", 1, 730, cfg.email.initial_lookback_days)
+        enabled = st.toggle("Fetch emails", cfg.email.enabled)
+        c1, c2, c3 = st.columns(3)
+        if c1.button("Save", type="primary", key="save_email"):
+            cfg.email.imap_host, cfg.email.imap_port, cfg.email.username = host, int(port), username.strip()
+            cfg.email.senders = [s.strip() for s in senders.split(",") if s.strip()]
+            cfg.email.initial_lookback_days, cfg.email.enabled = int(lookback), enabled
+            if password:
+                set_secret(IMAP_PASSWORD, password.replace(" ", ""))
+            save_config(cfg)
+            reset_pipeline()
+            st.success("Saved.")
+        if c2.button("Test connection"):
+            try:
+                st.success(test_connection(cfg.email, password.replace(" ", "") or None))
+            except Exception as exc:
+                st.error(f"Login failed: {exc}")
+        if c3.button("Fetch new emails now", disabled=not cfg.email.enabled):
+            with st.status("Fetching and processing...", expanded=True) as status:
+                try:
+                    counts = fetch_and_process(get_pipeline(), progress=st.write)
+                    status.update(label=f"Done: {counts or 'no new emails'}", state="complete")
+                except Exception as exc:
+                    status.update(label=f"Failed: {exc}", state="error")
+
+    with t_model:
+        provider = st.radio("Provider", ["ollama", "openai_compatible"], horizontal=True,
+                            index=0 if cfg.llm.provider == "ollama" else 1,
+                            format_func=lambda p: "Ollama (native API)" if p == "ollama" else "OpenAI-compatible server")
+        base_url = st.text_input("Server URL", cfg.llm.base_url)
+        models = []
+        if provider == "ollama":
+            try:
+                models = ollama_installed_models(base_url)
+            except Exception:
+                st.warning("Ollama is not reachable at this URL. Is the Ollama app running?")
+        if models:
+            model = st.selectbox("Model", models, index=models.index(cfg.llm.model) if cfg.llm.model in models else 0)
+        else:
+            model = st.text_input("Model", cfg.llm.model)
+        c1, c2, c3 = st.columns(3)
+        num_ctx = c1.number_input("Context window (tokens)", 2048, 32768, cfg.llm.num_ctx, step=1024)
+        keep_alive = c2.text_input("Keep model loaded for", cfg.llm.keep_alive, help="e.g. 5m, 1h, 0 to free RAM at once")
+        threshold = c3.slider("Ask me when confidence is below", 0.0, 1.0, cfg.review_threshold, 0.05)
+        no_think = st.checkbox("Disable 'thinking' (faster for qwen3 and similar)", bool(cfg.llm.disable_thinking))
+        if st.button("Save", type="primary", key="save_model"):
+            cfg.llm.provider, cfg.llm.base_url, cfg.llm.model = provider, base_url, model
+            cfg.llm.num_ctx, cfg.llm.keep_alive, cfg.review_threshold = int(num_ctx), keep_alive, threshold
+            cfg.llm.disable_thinking = True if no_think else None
+            save_config(cfg)
+            reset_pipeline()
+            st.success("Saved.")
+
+    with t_cat:
+        st.caption("Keywords are matched as whole words in the merchant, mode and description - no LLM needed. "
+                   "kind: expense (money out), income (money in), transfer (either; excluded from totals).")
+        cats = pd.DataFrame(P.store.list_categories())
+        cats["keywords"] = cats["keywords"].apply(", ".join)
+        edited = st.data_editor(
+            cats[["name", "kind", "description", "keywords", "monthly_budget"]], num_rows="dynamic",
+            hide_index=True, use_container_width=True, key="cat_editor",
+            column_config={
+                "kind": st.column_config.SelectboxColumn(options=["expense", "income", "transfer"], required=True),
+                "monthly_budget": st.column_config.NumberColumn(f"Monthly budget ({CUR})", format="%,.0f"),
+                "keywords": st.column_config.TextColumn(width="large"),
+            })
+        if st.button("Save categories", type="primary"):
+            keep = set()
+            for _, r in edited.dropna(subset=["name"]).iterrows():
+                name = str(r["name"]).strip()
+                if not name:
+                    continue
+                keep.add(name)
+                budget = float(r["monthly_budget"]) if pd.notna(r["monthly_budget"]) and r["monthly_budget"] else None
+                P.store.upsert_category(name, r["kind"] or "expense", r["description"] or "",
+                                        [k for k in str(r["keywords"] or "").split(",")], budget)
+            for old in set(cats["name"]) - keep:
+                P.store.delete_category(old)
+            st.success("Categories saved.")
+            st.rerun()
+
+    with t_prof:
+        from expense_agg.profiles import ParseError, find_profile
+        for s in P.store.list_suggestions("pending"):
+            with st.container(border=True):
+                st.markdown(f"**New profile suggested for `{s['sender_key']}`.** The agent wrote and tested it on "
+                            f"{s['sample_count']} emails the LLM had read. Accept it and future emails from this "
+                            "sender are parsed instantly without the LLM.")
+                st.code(s["profile_yaml"], language="yaml")
+                a, r, _ = st.columns([1, 1, 4])
+                if a.button("Accept", key=f"acc_{s['sender_key']}", type="primary"):
+                    st.success(f"Saved {P.accept_suggestion(s['sender_key'])}")
+                    st.rerun()
+                if r.button("Reject", key=f"rej_{s['sender_key']}"):
+                    P.reject_suggestion(s["sender_key"])
+                    st.rerun()
+        st.write("Built-in and your own bank profiles (fast regex parsing):")
+        st.dataframe(pd.DataFrame([{"id": p.id, "bank": p.name, "currency": p.currency} for p in P.profiles]),
+                     hide_index=True)
+        st.caption(f"Add YAML profiles to {app_home() / 'profiles'} or use `expense-agg profile draft` "
+                   "to let the agent write one from sample emails.")
+        sample = st.text_area("Test a sample email", height=160)
+        if sample.strip():
+            prof = find_profile(P.profiles, None, sample)
+            if not prof:
+                st.warning("No profile matches - the LLM fallback would read this email.")
+            else:
+                try:
+                    st.success(f"{prof.name}")
+                    st.json(prof.parse(sample))
+                except ParseError as exc:
+                    st.error(f"{prof.name} matched but parsing failed: {exc}")
+
+    with t_data:
+        st.write(f"Your data folder: `{app_home()}`")
+        st.caption("Back it up by copying this folder. Delete it to start over.")
+        st.subheader("Recently processed emails")
+        st.dataframe(P.store.processing_log(), hide_index=True, use_container_width=True)
+
+
+PAGES = {
+    "overview": st.Page(overview, title="Overview", icon=":material/dashboard:", default=True),
+    "transactions": st.Page(transactions, title="Transactions", icon=":material/receipt_long:"),
+    "review": st.Page(review, title="Review", icon=":material/rule:"),
+    "add": st.Page(add, title="Add", icon=":material/add_circle:"),
+    "import": st.Page(import_page, title="Import", icon=":material/upload_file:", url_path="import"),
+    "ask": st.Page(ask_page, title="Ask", icon=":material/chat:", url_path="ask"),
+    "settings": st.Page(settings, title="Settings", icon=":material/settings:"),
+}
+
+with st.sidebar:
+    n = len(P.pending_reviews())
+    st.caption(f"Model: {CFG.llm.model} - {'email on' if CFG.email.enabled else 'email off'}"
+               + (f" - **{n} to review**" if n else ""))
+
+st.navigation(list(PAGES.values())).run()

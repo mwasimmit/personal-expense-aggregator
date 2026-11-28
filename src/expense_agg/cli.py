@@ -1,0 +1,328 @@
+"""Command line interface: `expense-agg --help`."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import time
+from datetime import date, datetime
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from .config import EMAIL_PRESETS, app_home, config_path, load_config, save_config, user_profiles_dir
+
+app = typer.Typer(help="Personal Expense Aggregator - local, private, LLM-assisted expense tracking.",
+                  no_args_is_help=True, add_completion=False)
+profile_app = typer.Typer(help="Bank profiles (how emails from each bank are parsed).", no_args_is_help=True)
+app.add_typer(profile_app, name="profile")
+console = Console()
+
+
+def _pipeline():
+    from .pipeline import Pipeline
+    return Pipeline()
+
+
+# ------------------------------------------------------------------- setup
+@app.command()
+def init():
+    """Interactive first-time setup: model, currency, email account."""
+    from .credentials import IMAP_PASSWORD, set_secret
+    from .llm import RECOMMENDED_MODELS, ollama_has_model, ollama_installed_models, ollama_pull
+
+    cfg = load_config()
+    console.rule("[bold]Personal Expense Aggregator setup")
+    console.print(f"Data folder: [cyan]{app_home()}[/]\n")
+
+    cfg.currency = typer.prompt("Your main currency (ISO code)", default=cfg.currency).upper()
+
+    console.print("\n[bold]Language model[/] (runs locally with Ollama)")
+    for name, size, note in RECOMMENDED_MODELS:
+        console.print(f"  - [cyan]{name}[/] ({size}): {note}")
+    cfg.llm.model = typer.prompt("Model", default=cfg.llm.model)
+    try:
+        installed = ollama_installed_models(cfg.llm.base_url)
+        console.print(f"[green]Ollama is running.[/] Installed: {', '.join(installed) or 'none'}")
+        if not ollama_has_model(cfg.llm.base_url, cfg.llm.model):
+            if typer.confirm(f"{cfg.llm.model} is not downloaded. Download it now?", default=True):
+                ollama_pull(cfg.llm.base_url, cfg.llm.model, progress=lambda s: console.print(f"  {s}"))
+    except Exception:
+        console.print("[yellow]Ollama is not reachable.[/] Install it from https://ollama.com, start it, "
+                      f"then run: ollama pull {cfg.llm.model}")
+
+    console.print("\n[bold]Bank alert emails[/] (read-only IMAP access)")
+    if typer.confirm("Fetch bank alerts from your mailbox?", default=True):
+        provider = typer.prompt("Provider (gmail / outlook / yahoo / icloud / other)", default="gmail").lower()
+        if provider in EMAIL_PRESETS:
+            cfg.email.imap_host, cfg.email.imap_port = EMAIL_PRESETS[provider]
+        else:
+            cfg.email.imap_host = typer.prompt("IMAP server", default=cfg.email.imap_host)
+            cfg.email.imap_port = int(typer.prompt("IMAP port", default=str(cfg.email.imap_port)))
+        cfg.email.username = typer.prompt("Email address", default=cfg.email.username or "")
+        console.print("Use an [bold]app password[/], not your normal password. See docs/user-guide.md.")
+        password = typer.prompt("App password", hide_input=True)
+        set_secret(IMAP_PASSWORD, password.replace(" ", ""))
+        senders = typer.prompt("Bank alert sender address(es) or domain(s), comma separated",
+                               default=",".join(cfg.email.senders) or "meezanbank.com")
+        cfg.email.senders = [s.strip() for s in senders.split(",") if s.strip()]
+        cfg.email.initial_lookback_days = int(typer.prompt("On first run, read emails from the last N days",
+                                                           default=str(cfg.email.initial_lookback_days)))
+        cfg.email.enabled = True
+        from .email_client import test_connection
+        try:
+            console.print(f"[green]{test_connection(cfg.email)}[/]")
+        except Exception as exc:
+            console.print(f"[red]Could not log in:[/] {exc}\nYou can fix this later in the dashboard Settings.")
+    save_config(cfg)
+    console.print(f"\n[green]Saved[/] {config_path()}\nNext: [bold]expense-agg doctor[/], then [bold]expense-agg dashboard[/]")
+
+
+@app.command()
+def doctor(skip_llm: bool = typer.Option(False, help="Do not send a test prompt to the model."),
+           email: bool = typer.Option(False, "--email", help="Also try logging in to the mailbox.")):
+    """Check Python, Ollama, the model, the database and email settings."""
+    from .doctor import run_checks
+
+    table = Table("Check", "Status", "Details", "How to fix")
+    checks = run_checks(load_config(), test_llm=not skip_llm, test_email=email)
+    for c in checks:
+        status = "[green]OK[/]" if c.ok else ("[dim]skip[/]" if c.ok is None else "[red]FAIL[/]")
+        table.add_row(c.name, status, c.detail, "" if c.ok else c.fix)
+    console.print(table)
+    if any(c.ok is False for c in checks):
+        raise typer.Exit(1)
+
+
+# ---------------------------------------------------------------- running
+@app.command()
+def fetch(since: Optional[str] = typer.Option(None, help="Read emails since YYYY-MM-DD (default: since last run).")):
+    """Fetch new bank alert emails and process them."""
+    from .email_client import fetch_and_process
+
+    p = _pipeline()
+    if not p.cfg.email.enabled:
+        console.print("[yellow]Email fetching is not set up.[/] Run: expense-agg init")
+        raise typer.Exit(1)
+    counts = fetch_and_process(p, date.fromisoformat(since) if since else None, progress=console.print)
+    console.print(f"[bold]Done:[/] {counts or 'no new emails'}")
+    if pending := len(p.pending_reviews()):
+        console.print(f"[yellow]{pending} transaction(s) need your review:[/] expense-agg review")
+    if counts.get("llm_error"):
+        console.print(f"[yellow]{counts['llm_error']} email(s) could not be read by the LLM and will be retried "
+                      "next run.[/] Check: expense-agg doctor")
+
+
+@app.command()
+def watch(every: int = typer.Option(15, help="Minutes between fetches.")):
+    """Keep running and fetch new emails every N minutes (Ctrl+C to stop)."""
+    while True:
+        console.rule(datetime.now().strftime("%Y-%m-%d %H:%M"))
+        try:
+            fetch(since=None)
+        except typer.Exit:
+            pass
+        except Exception as exc:
+            console.print(f"[red]Fetch failed:[/] {exc}")
+        time.sleep(every * 60)
+
+
+@app.command()
+def parse(file: Path = typer.Argument(..., exists=True, help="Text file containing one bank email/SMS."),
+          sender: Optional[str] = None):
+    """Process one saved email/SMS text file (useful for testing)."""
+    from .graph import summarize_result
+
+    result = _pipeline().process_text(file.read_text(encoding="utf-8-sig"), sender=sender,
+                                      source_id=f"file:{file.resolve()}")
+    console.print(summarize_result(result))
+    for line in result.get("trace") or []:
+        console.print(f"  [dim]{line}[/]")
+    for err in result.get("errors") or []:
+        console.print(f"  [red]{err}[/]")
+
+
+@app.command()
+def add(amount: float = typer.Argument(...), merchant: str = typer.Argument(...),
+        on: str = typer.Option(date.today().isoformat(), "--date", help="YYYY-MM-DD"),
+        time_: Optional[str] = typer.Option(None, "--time", help="HH:MM"),
+        credit: bool = typer.Option(False, "--credit", help="Money received instead of spent."),
+        category: Optional[str] = None, mode: str = "Cash", notes: Optional[str] = None):
+    """Add a transaction that did not come by email (cash, another bank...)."""
+    from .graph import summarize_result
+
+    fields = {"txn_date": on, "txn_time": time_, "amount": amount, "merchant": merchant, "mode": mode,
+              "direction": "credit" if credit else "debit", "category": category, "notes": notes}
+    result = _pipeline().add_manual({k: v for k, v in fields.items() if v is not None})
+    console.print(summarize_result(result))
+
+
+@app.command()
+def review():
+    """Answer pending 'which category is this?' questions in the terminal."""
+    p = _pipeline()
+    items = p.pending_reviews()
+    if not items:
+        console.print("[green]Nothing to review.[/]")
+        return
+    for item in items:
+        t = item["transaction"]
+        console.rule(f"{t['txn_date']}  {t['currency']} {t['amount']:,.2f}  {t['direction']}")
+        console.print(f"Merchant: [bold]{t.get('merchant') or '-'}[/]  Mode: {t.get('mode') or '-'}")
+        console.print(f"Suggested: [cyan]{item['suggested_category']}[/] ({item.get('reason') or ''})")
+        for i, c in enumerate(item["choices"], 1):
+            console.print(f"  {i:2}. {c}")
+        answer = typer.prompt("Number, Enter = accept suggestion, d = discard, s = skip", default="")
+        if answer.lower() == "s":
+            continue
+        if answer.lower() == "d":
+            p.resolve_review(item["thread_id"], discard=True)
+            continue
+        chosen = item["choices"][int(answer) - 1] if answer.isdigit() else item["suggested_category"]
+        result = p.resolve_review(item["thread_id"], category=chosen)
+        console.print(f"[green]{result.get('status')}[/] as {chosen}")
+
+
+@app.command("import")
+def import_file(file: Path = typer.Argument(..., exists=True),
+                monthfirst: bool = typer.Option(False, help="Dates are MM/DD/YYYY instead of DD/MM/YYYY.")):
+    """Import a CSV/Excel file. Columns are matched by name (date, amount, debit, credit, merchant...)."""
+    import pandas as pd
+    from .importers import guess_mapping, import_frame
+
+    df = pd.read_excel(file) if file.suffix.lower() in (".xlsx", ".xls") else pd.read_csv(file)
+    mapping = guess_mapping(list(df.columns))
+    console.print(f"Column mapping: {mapping}")
+    if "txn_date" not in mapping or not ({"amount", "debit_amount", "credit_amount"} & set(mapping)):
+        console.print("[red]Need at least a date column and an amount (or debit/credit) column.[/]")
+        raise typer.Exit(1)
+    counts = import_frame(_pipeline(), df, mapping, dayfirst=not monthfirst)
+    console.print(f"[bold]Done:[/] {counts}")
+
+
+@app.command()
+def export(path: Path = typer.Argument(Path("expenses.xlsx")),
+           month: Optional[str] = typer.Option(None, help="Month for monthly sheets, YYYY-MM.")):
+    """Export to Excel (.xlsx, several report sheets) or CSV (.csv)."""
+    from .db import Store
+    from .export import export_csv, export_excel
+
+    store = Store()
+    out = export_csv(store, path) if path.suffix.lower() == ".csv" else export_excel(store, path, month)
+    console.print(f"[green]Written[/] {out.resolve()}")
+
+
+@app.command()
+def ask(question: str):
+    """Ask a question about your spending, e.g. "How much did I spend on food this month?"."""
+    from .assistant import ask as ask_agent
+    from .db import Store
+
+    with console.status("Thinking (local model, may take a minute on CPU)..."):
+        answer, _ = ask_agent(load_config(), Store(), question)
+    console.print(answer)
+
+
+@app.command()
+def dashboard(port: int = 8501):
+    """Open the Streamlit dashboard in your browser."""
+    app_file = Path(__file__).parent / "dashboard" / "app.py"
+    subprocess.run([sys.executable, "-m", "streamlit", "run", str(app_file), "--server.port", str(port),
+                    "--browser.gatherUsageStats", "false"], check=False)
+
+
+@app.command()
+def graph():
+    """Print the pipeline graph as a Mermaid diagram (paste into mermaid.live or a GitHub .md file)."""
+    from .db import Store
+    from .graph import build_graph
+    from .profiles import load_profiles
+
+    print(build_graph(load_config(), Store(), None, load_profiles()).get_graph().draw_mermaid())
+
+
+# ---------------------------------------------------------------- profiles
+@profile_app.command("list")
+def profile_list():
+    """Show built-in and user bank profiles."""
+    from .profiles import load_profiles
+    for p in load_profiles():
+        console.print(f"[cyan]{p.id}[/]  {p.name}  ({p.currency})")
+    console.print(f"User profiles folder: {user_profiles_dir()}")
+
+
+@profile_app.command("draft")
+def profile_draft(samples: list[Path] = typer.Argument(..., exists=True, help="2-5 sample email text files.")):
+    """Let the LLM agent draft a profile for a new bank, test it, and save it."""
+    from .llm import get_chat_model
+    from .profile_builder import build_profile_agent
+
+    texts = [s.read_text(encoding="utf-8-sig") for s in samples]
+    agent = build_profile_agent(get_chat_model(load_config().llm))
+    with console.status("Drafting and testing a profile..."):
+        result = agent.invoke({"samples": texts, "attempts": 0})
+    for line in result.get("log", []):
+        console.print(f"  [dim]{line}[/]")
+    console.print(result.get("profile_yaml") or "(no profile)")
+    if result.get("problems"):
+        console.print("[yellow]Problems:[/]\n- " + "\n- ".join(result["problems"]))
+    if result.get("profile_yaml") and typer.confirm("Save this profile?", default=bool(result.get("passed"))):
+        import yaml
+        pid = yaml.safe_load(result["profile_yaml"])["id"]
+        out = user_profiles_dir() / f"{pid}.yaml"
+        out.write_text(result["profile_yaml"], encoding="utf-8")
+        console.print(f"[green]Saved[/] {out} - edit it by hand if needed, then test with: expense-agg profile test")
+
+
+@profile_app.command("suggest")
+def profile_suggest(min_samples: int = typer.Option(3, help="LLM-read emails needed per sender.")):
+    """Draft profiles now for unknown senders the LLM has read often (also runs after every fetch)."""
+    p = _pipeline()
+    ok, msg = p.check_llm()
+    if not ok:
+        console.print(f"[red]{msg}[/]")
+        raise typer.Exit(1)
+    if not p.suggest_profiles(min_samples=min_samples, progress=console.print):
+        console.print(f"No sender has {min_samples}+ new LLM-read emails yet.")
+
+
+@profile_app.command("suggestions")
+def profile_suggestions():
+    """Review drafted profiles: accept (future emails skip the LLM) or reject."""
+    p = _pipeline()
+    items = p.store.list_suggestions("pending")
+    if not items:
+        console.print("No profile suggestions waiting.")
+        return
+    for s in items:
+        console.rule(f"Suggested profile for {s['sender_key']} (tested on {s['sample_count']} emails)")
+        console.print(s["profile_yaml"])
+        answer = typer.prompt("a = accept, r = reject, s = skip", default="s").lower()
+        if answer == "a":
+            console.print(f"[green]Saved[/] {p.accept_suggestion(s['sender_key'])}")
+        elif answer == "r":
+            p.reject_suggestion(s["sender_key"])
+
+
+@profile_app.command("test")
+def profile_test(file: Path = typer.Argument(..., exists=True), sender: Optional[str] = None):
+    """Show what the regex profiles extract from a sample email (no LLM, nothing saved)."""
+    from .profiles import ParseError, find_profile, load_profiles
+
+    text = file.read_text(encoding="utf-8-sig")
+    prof = find_profile(load_profiles(), sender, text)
+    if not prof:
+        console.print("[yellow]No profile matches this email[/] - the LLM fallback would be used.")
+        raise typer.Exit(1)
+    try:
+        console.print(f"[green]{prof.name}[/]: {prof.parse(text)}")
+    except ParseError as exc:
+        console.print(f"[red]{prof.name} matched but parsing failed:[/] {exc}")
+        raise typer.Exit(1)
+
+
+if __name__ == "__main__":
+    app()

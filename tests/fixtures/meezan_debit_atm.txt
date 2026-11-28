@@ -1,0 +1,13 @@
+﻿Dear Customer,
+
+PKR 20,000.00 is Debited from your account xxx1234 with the following details:
+
+Mode : VISA ATM CW
+
+Terminal Name : AABPARA BR ISD
+
+Branch : G10 MARKAZ BR ISD
+
+Transaction Date : 26-Nov-2026
+
+Transaction Time : 17:46

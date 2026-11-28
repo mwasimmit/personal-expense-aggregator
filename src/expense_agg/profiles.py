@@ -1,0 +1,187 @@
+"""Bank profiles: fast, exact, LLM-free parsing for known banks.
+
+A profile is a small YAML file (see ``bank_profiles/meezan.yaml``) that says
+how to recognise a bank's alert email and where each field is. Built-in
+profiles ship with the package; users can add their own in
+``<app home>/profiles/`` - or let the profile builder agent draft one.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from importlib import resources
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, Field
+
+from .config import user_profiles_dir
+from .models import strip_long_numbers
+
+KEY_VALUE_LINE = re.compile(r"^\s*(?P<key>[A-Za-z][A-Za-z #/.()-]{1,40}?)\s*:\s*(?P<value>.*?)\s*$", re.MULTILINE)
+
+
+class ParseError(ValueError):
+    """The email looked like this bank's alert but a required field was missing."""
+
+
+class MatchRules(BaseModel):
+    senders: list[str] = Field(default_factory=list)
+    body_regex: list[str] = Field(default_factory=list)
+
+
+class ModeLabel(BaseModel):
+    pattern: str
+    label: str
+    use_as_merchant: bool = False
+
+
+class BankProfile(BaseModel):
+    id: str
+    name: str
+    country: str | None = None
+    currency: str = "PKR"
+    match: MatchRules = Field(default_factory=MatchRules)
+    ignore_regex: list[str] = Field(default_factory=list)
+    amount_regex: str
+    account_regex: str | None = None
+    direction_words: dict[str, list[str]]
+    fields: dict[str, list[str]] = Field(default_factory=dict)
+    # For one-line/SMS style alerts without "Key : Value" lines:
+    date_regex: str | None = None       # group 0 is the date text
+    time_regex: str | None = None       # group 0 is the time text
+    merchant_regex: str | None = None   # named group "merchant"
+    date_formats: list[str] = Field(default_factory=lambda: ["%d-%b-%Y"])
+    time_formats: list[str] = Field(default_factory=lambda: ["%H:%M"])
+    mode_labels: list[ModeLabel] = Field(default_factory=list)
+
+    # ---------------------------------------------------------------- match
+    def matches(self, sender: str | None, text: str) -> bool:
+        sender = (sender or "").lower()
+        if sender and any(s.lower() in sender for s in self.match.senders):
+            return True
+        return any(re.search(p, text) for p in self.match.body_regex)
+
+    def should_ignore(self, text: str) -> bool:
+        return any(re.search(p, text) for p in self.ignore_regex)
+
+    # ---------------------------------------------------------------- parse
+    def parse(self, text: str) -> dict:
+        """Return a dict of Transaction fields, or raise ParseError."""
+        amount_m = re.search(self.amount_regex, text)
+        if not amount_m:
+            raise ParseError("amount not found")
+        amount = float(amount_m.group("amount").replace(",", ""))
+        currency = self.currency
+        if "currency" in amount_m.groupdict() and amount_m.group("currency"):
+            raw = amount_m.group("currency").upper().rstrip(".")
+            currency = self.currency if raw in ("RS", "") else raw
+
+        direction = self._direction(text)
+        if not direction:
+            raise ParseError("could not tell debit from credit")
+
+        pairs = self._key_values(text)
+        out: dict = {
+            "amount": amount,
+            "currency": currency,
+            "direction": direction,
+            "bank": self.name,
+        }
+        if self.account_regex and (m := re.search(self.account_regex, text)):
+            out["account"] = m.group("account")
+        for target, keys in self.fields.items():
+            for key in keys:
+                value = pairs.get(key.lower())
+                if value:
+                    out[target] = value
+                    break
+        if "date" not in out and self.date_regex and (m := re.search(self.date_regex, text)):
+            out["date"] = m.group(0)
+        if "time" not in out and self.time_regex and (m := re.search(self.time_regex, text)):
+            out["time"] = m.group(0)
+        if "merchant" not in out and self.merchant_regex and (m := re.search(self.merchant_regex, text)):
+            out["merchant"] = m.group("merchant").strip()
+
+        if "date" not in out:
+            raise ParseError("transaction date not found")
+        out["txn_date"] = self._parse_dt(out.pop("date"), self.date_formats).date().isoformat()
+        if "time" in out:
+            try:
+                out["txn_time"] = self._parse_dt(out.pop("time"), self.time_formats).time().strftime("%H:%M")
+            except ParseError:
+                out.pop("time", None)
+
+        raw_mode = out.get("mode")
+        if raw_mode:
+            for rule in self.mode_labels:
+                if re.search(rule.pattern, raw_mode):
+                    out["mode"] = rule.label
+                    if rule.use_as_merchant and not out.get("merchant"):
+                        out["merchant"] = strip_long_numbers(raw_mode)
+                    break
+        if "merchant" in out:
+            out["merchant"] = strip_long_numbers(out["merchant"])
+        return out
+
+    def _direction(self, text: str) -> str | None:
+        lowered = text.lower()
+        best: tuple[int, str] | None = None
+        for direction, words in self.direction_words.items():
+            for word in words:
+                m = re.search(rf"\b{re.escape(word.lower())}\b", lowered)
+                if m and (best is None or m.start() < best[0]):
+                    best = (m.start(), direction)
+        return best[1] if best else None
+
+    @staticmethod
+    def _key_values(text: str) -> dict[str, str]:
+        pairs: dict[str, str] = {}
+        for m in KEY_VALUE_LINE.finditer(text):
+            key = m.group("key").strip().lower()
+            value = m.group("value").strip()
+            if re.fullmatch(r"[\W_]*", value):  # "Narration : ." means empty
+                continue
+            pairs.setdefault(key, value)
+        return pairs
+
+    @staticmethod
+    def _parse_dt(value: str, formats: list[str]) -> datetime:
+        for fmt in formats:
+            try:
+                return datetime.strptime(value.strip(), fmt)
+            except ValueError:
+                continue
+        raise ParseError(f"'{value}' does not match any of {formats}")
+
+
+# ------------------------------------------------------------------ loading
+def _load_file(path: Path | str, text: str) -> BankProfile:
+    data = yaml.safe_load(text)
+    try:
+        return BankProfile.model_validate(data)
+    except Exception as exc:  # pragma: no cover - surfaced to the user
+        raise ValueError(f"Invalid bank profile {path}: {exc}") from exc
+
+
+def load_profiles(extra_dir: Path | None = None) -> list[BankProfile]:
+    """Built-in profiles plus the user's own (user profiles win on equal id)."""
+    found: dict[str, BankProfile] = {}
+    pkg_dir = resources.files("expense_agg").joinpath("bank_profiles")
+    for entry in sorted(pkg_dir.iterdir(), key=lambda p: p.name):
+        if entry.name.endswith((".yaml", ".yml")):
+            prof = _load_file(entry.name, entry.read_text(encoding="utf-8"))
+            found[prof.id] = prof
+    user_dir = extra_dir or user_profiles_dir()
+    for path in sorted(Path(user_dir).glob("*.y*ml")):
+        prof = _load_file(path, path.read_text(encoding="utf-8"))
+        found[prof.id] = prof
+    return list(found.values())
+
+
+def find_profile(profiles: list[BankProfile], sender: str | None, text: str) -> BankProfile | None:
+    for prof in profiles:
+        if prof.matches(sender, text):
+            return prof
+    return None

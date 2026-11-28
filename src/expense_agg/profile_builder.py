@@ -1,0 +1,330 @@
+﻿"""Profile builder agent: teach the app a new bank from a few sample emails.
+
+Two strategies, cheapest first:
+
+1. **infer** (no LLM): when we already know what each sample contains - the
+   fields the LLM extracted when it read those emails - plain Python finds
+   *where* each known value sits in the text (the word before the amount is
+   the currency token, the phrase shared by all samples is the signature, the
+   date format is the one that reproduces the known date...). This is
+   "learning from examples", and it is reliable even with a 3B model.
+2. **draft** (LLM): otherwise, or if inference fails its tests, the LLM answers
+   simple, checkable questions. Small models are bad at writing regex, so it
+   never writes regex itself; Python does. Test failures are fed back to the
+   LLM for another try - a generate -> test -> refine loop.
+
+    START --examples known--> infer --> build_and_test --passed / out of tries--> END
+    START --raw samples-----> draft --> build_and_test --failed--> draft (retry)
+"""
+
+from __future__ import annotations
+
+import operator
+import re
+from typing import Annotated, TypedDict
+
+import yaml
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.graph import END, START, StateGraph
+from pydantic import BaseModel, Field
+
+from .profiles import BankProfile, ParseError
+
+MAX_ATTEMPTS = 3
+
+
+class ProfileDraft(BaseModel):
+    bank_name: str = Field(description="Bank name, e.g. 'Meezan Bank'")
+    currency: str = Field(description="ISO currency code, e.g. PKR")
+    currency_tokens: list[str] = Field(description="How the currency is written before amounts, e.g. ['PKR', 'Rs.']")
+    debit_words: list[str] = Field(description="Words in the text that mean money left the account, e.g. ['debited']")
+    credit_words: list[str] = Field(description="Words that mean money came in, e.g. ['received', 'credited']")
+    signature_phrase: str = Field(description="A short exact phrase (3-8 words) copied from the text that appears in EVERY sample")
+    date_key: str | None = Field(None, description="Label before the date if written as 'Label : value', else null")
+    date_example: str = Field(description="The date exactly as written in the first sample")
+    date_format: str = Field(description="Python strptime format of date_example, e.g. '%d-%b-%Y' for 26-Nov-2026")
+    time_key: str | None = Field(None, description="Label before the time if 'Label : value', else null")
+    merchant_keys: list[str] = Field(default_factory=list, description="Labels whose value is the merchant/payee")
+    merchant_after_word: str | None = Field(None, description="If there are no labels: the word right before the merchant name, e.g. 'at'")
+    mode_key: str | None = Field(None, description="Label for the channel/mode, if any")
+    reference_key: str | None = Field(None, description="Label for transaction/reference ID, if any")
+
+
+SYSTEM = """You help configure a parser for bank transaction alert emails.
+Answer ONLY from the sample texts. Copy labels and words exactly as they appear
+(same spelling, without the colon). Use null when something is not present."""
+
+
+def format_to_regex(fmt: str) -> str:
+    """Turn a strptime format into a regex: '%d-%b-%Y' -> '\\d{1,2}-[A-Za-z]{3}-\\d{4}'."""
+    table = {"%d": r"\d{1,2}", "%m": r"\d{1,2}", "%Y": r"\d{4}", "%y": r"\d{2}", "%b": r"[A-Za-z]{3}",
+             "%B": r"[A-Za-z]+", "%H": r"\d{1,2}", "%I": r"\d{1,2}", "%M": r"\d{2}", "%S": r"\d{2}",
+             "%p": r"[AaPp]\.?[Mm]\.?"}
+    out, i = "", 0
+    while i < len(fmt):
+        piece = fmt[i:i + 2]
+        if piece in table:
+            out += table[piece]
+            i += 2
+        else:
+            out += re.escape(fmt[i])
+            i += 1
+    return out
+
+
+def draft_to_profile(d: ProfileDraft, sender: str | None = None) -> BankProfile:
+    slug = re.sub(r"[^a-z0-9]+", "_", d.bank_name.lower()).strip("_") or "my_bank"
+    tokens = "|".join(re.escape(t) for t in d.currency_tokens if t) or re.escape(d.currency)
+    fields: dict[str, list[str]] = {}
+    for target, keys in [("date", [d.date_key]), ("time", [d.time_key]), ("merchant", d.merchant_keys),
+                         ("mode", [d.mode_key]), ("reference", [d.reference_key])]:
+        keys = [k.strip().rstrip(":").strip() for k in keys if k]
+        if keys:
+            fields[target] = keys
+    return BankProfile(
+        id=slug,
+        name=d.bank_name,
+        currency=d.currency.upper(),
+        match={"senders": [sender] if sender else [],
+               "body_regex": ["(?i)" + re.escape(d.signature_phrase.strip())]},
+        ignore_regex=[r"(?i)\bOTP\b", "(?i)one[- ]time password"],
+        amount_regex=rf"(?i)(?P<currency>{tokens})\s*(?P<amount>[\d,]+(?:\.\d{{1,2}})?)",
+        account_regex=r"(?i)(?:account|a/c|card)(?:\s+(?:no\.?|number|ending(?:\s+(?:in|with))?))?\s*(?P<account>[xX*]*\d{3,})",
+        direction_words={"debit": [w.lower() for w in d.debit_words], "credit": [w.lower() for w in d.credit_words]},
+        fields=fields,
+        date_regex=format_to_regex(d.date_format),
+        time_regex=r"\b\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AaPp][Mm])?\b",
+        merchant_regex=(rf"(?i)\b{re.escape(d.merchant_after_word)}\s+(?P<merchant>[A-Z0-9][A-Za-z0-9&.'\- ]{{2,40}}?)(?=\s+on\b|\s+dated\b|[.,]|$)"
+                        if d.merchant_after_word and not d.merchant_keys else None),
+        date_formats=list(dict.fromkeys([d.date_format, "%d-%b-%Y", "%d/%m/%Y", "%Y-%m-%d"])),
+        time_formats=["%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M%p"],
+    )
+
+
+def check_profile(profile: BankProfile, samples: list[str], expected: list[dict] | None = None) -> list[str]:
+    """Run the profile on every sample; return human-readable problems (empty = all good).
+
+    `expected` (optional) holds what the LLM extracted from each sample earlier.
+    The regex result must agree with it on amount, direction and date - two
+    independent methods agreeing is strong evidence the profile is right."""
+    problems = []
+    for n, text in enumerate(samples, 1):
+        if not profile.matches(None, text):
+            problems.append(f"sample {n}: signature phrase not found - pick a phrase present in every sample")
+            continue
+        try:
+            fields = profile.parse(text)
+        except ParseError as exc:
+            problems.append(f"sample {n}: {exc}")
+            continue
+        amount_text = f"{fields['amount']:,.2f}"
+        if amount_text not in text and str(fields["amount"]) not in text.replace(",", ""):
+            problems.append(f"sample {n}: parsed amount {fields['amount']} does not appear in the text")
+        if expected and n <= len(expected):
+            exp = expected[n - 1]
+            if exp.get("amount") is not None and abs(float(exp["amount"]) - fields["amount"]) > 0.01:
+                problems.append(f"sample {n}: amount {fields['amount']} but expected {exp['amount']}")
+            if exp.get("direction") and exp["direction"] != fields["direction"]:
+                problems.append(f"sample {n}: direction {fields['direction']} but expected {exp['direction']} "
+                                "- check debit_words / credit_words")
+            if exp.get("txn_date") and exp["txn_date"] != fields.get("txn_date"):
+                problems.append(f"sample {n}: date {fields.get('txn_date')} but expected {exp['txn_date']} "
+                                "- check date_format")
+    return problems
+
+
+# ------------------------------------------------- inference from examples
+DEBIT_VOCAB = ["debited", "deducted", "withdrawn", "withdrawal", "used", "paid", "spent", "purchase",
+               "purchased", "charged", "sent", "transferred"]
+CREDIT_VOCAB = ["received", "credited", "deposited", "refund", "refunded", "reversed"]
+DATE_FORMATS = ["%d-%b-%Y", "%d/%m/%Y", "%d-%m-%Y", "%d %b %Y", "%d.%m.%Y", "%Y-%m-%d", "%m/%d/%Y",
+                "%d/%m/%y", "%d-%b-%y", "%b %d, %Y", "%d %B %Y"]
+
+
+def _key_values(text: str) -> dict[str, str]:
+    from .profiles import KEY_VALUE_LINE
+    return {m.group("key").strip(): m.group("value").strip() for m in KEY_VALUE_LINE.finditer(text)}
+
+
+def _key_for(samples: list[str], values: list[str | None]) -> str | None:
+    """The 'Key :' label whose value equals the known value in every sample."""
+    keys = None
+    for text, value in zip(samples, values):
+        if not value:
+            return None
+        found = {k for k, v in _key_values(text).items() if v.strip().lower() == str(value).strip().lower()}
+        keys = found if keys is None else keys & found
+    return sorted(keys)[0] if keys else None
+
+
+def _common_phrase(samples: list[str]) -> str | None:
+    """Longest run of 3-8 words (no digits) that appears in every sample."""
+    words = samples[0].split()
+    for n in range(8, 2, -1):
+        for i in range(len(words) - n + 1):
+            phrase = " ".join(words[i:i + n])
+            if any(ch.isdigit() for ch in phrase):
+                continue
+            if all(phrase.lower() in " ".join(s.split()).lower() for s in samples):
+                return phrase
+    return None
+
+
+def _amount_positions(text: str, amount: float) -> list[int]:
+    variants = {f"{amount:,.2f}", f"{amount:.2f}", f"{amount:,.0f}", f"{amount:.0f}", f"{amount:,.1f}"}
+    return [m.start() for v in variants for m in re.finditer(rf"(?<![\d,.]){re.escape(v)}(?![\d])", text)]
+
+
+def infer_draft(samples: list[str], expected: list[dict], sender: str | None = None) -> ProfileDraft | None:
+    """Build a ProfileDraft from samples whose correct fields are already known. No LLM."""
+    if not samples or len(samples) != len(expected):
+        return None
+    signature = _common_phrase(samples)
+    if not signature:
+        return None
+
+    tokens: set[str] = set()
+    for text, exp in zip(samples, expected):
+        if exp.get("amount") is None:
+            return None
+        for pos in _amount_positions(text, float(exp["amount"]))[:1]:
+            before = text[:pos].rstrip().split()
+            if before and re.fullmatch(r"[A-Za-z]{2,4}\.?", before[-1]):
+                tokens.add(before[-1])
+    currency = (expected[0].get("currency") or "PKR").upper()
+    if not tokens:
+        tokens = {currency}
+
+    def vocab_in_all(vocab, texts):
+        return [w for w in vocab if texts and all(re.search(rf"\b{w}\b", t, re.I) for t in texts)]
+    debit_texts = [t for t, e in zip(samples, expected) if e.get("direction") == "debit"]
+    credit_texts = [t for t, e in zip(samples, expected) if e.get("direction") == "credit"]
+    debit_words = vocab_in_all(DEBIT_VOCAB, debit_texts) or ["debited", "deducted", "withdrawn"]
+    credit_words = vocab_in_all(CREDIT_VOCAB, credit_texts) or ["credited", "received", "deposited"]
+    if set(debit_words) & set(credit_words):
+        return None
+
+    date_format = date_example = None
+    for fmt in DATE_FORMATS:
+        pattern = format_to_regex(fmt)
+        ok, first = True, None
+        for text, exp in zip(samples, expected):
+            hits = [m.group(0) for m in re.finditer(pattern, text)
+                    if _parses_to(m.group(0), fmt, exp.get("txn_date"))]
+            if not hits:
+                ok = False
+                break
+            first = first or hits[0]
+        if ok:
+            date_format, date_example = fmt, first
+            break
+    if not date_format:
+        return None
+
+    merchants = [e.get("merchant") for e in expected]
+    merchant_keys, after_word = [], None
+    if all(merchants):
+        if key := _key_for(samples, merchants):
+            merchant_keys = [key]
+        else:
+            befores = set()
+            for text, m in zip(samples, merchants):
+                hit = re.search(rf"(\w+)\s+{re.escape(m)}", text)
+                befores.add(hit.group(1).lower() if hit else None)
+            if len(befores) == 1 and None not in befores:
+                after_word = befores.pop()
+
+    name = (sender or "my bank").split(".")[0]
+    return ProfileDraft(
+        bank_name=name.upper() if len(name) <= 4 else name.title(),
+        currency=currency, currency_tokens=sorted(tokens), debit_words=debit_words, credit_words=credit_words,
+        signature_phrase=signature, date_key=_key_for(samples, [_raw_date(t, date_format) for t in samples]),
+        date_example=date_example, date_format=date_format,
+        time_key=_key_for(samples, [e.get("txn_time") for e in expected]),
+        merchant_keys=merchant_keys, merchant_after_word=after_word,
+        mode_key=next((k for k in _key_values(samples[0]) if re.search(r"(?i)mode|channel", k)), None),
+        reference_key=_key_for(samples, [e.get("reference") for e in expected]),
+    )
+
+
+def _parses_to(text: str, fmt: str, iso_date: str | None) -> bool:
+    from datetime import datetime
+    try:
+        return iso_date is not None and datetime.strptime(text, fmt).date().isoformat() == iso_date
+    except ValueError:
+        return False
+
+
+def _raw_date(text: str, fmt: str) -> str | None:
+    m = re.search(format_to_regex(fmt), text)
+    return m.group(0) if m else None
+
+
+class BuilderState(TypedDict, total=False):
+    samples: list[str]
+    expected: list[dict] | None   # LLM extractions of the samples, for cross-checking
+    sender: str | None            # sender domain, added to the profile's match rules
+    draft: dict | None
+    profile_yaml: str | None
+    problems: list[str]
+    attempts: int
+    passed: bool
+    log: Annotated[list[str], operator.add]
+
+
+def build_profile_agent(model):
+    structured = model.with_structured_output(ProfileDraft, method="json_schema") if model is not None else None
+
+    def infer(state: BuilderState) -> dict:
+        try:
+            d = infer_draft(state["samples"], state.get("expected") or [], state.get("sender"))
+        except Exception:
+            d = None
+        if d is None:
+            return {"log": ["infer: not enough evidence -> ask the LLM"]}
+        return {"draft": d.model_dump(), "log": ["infer: drafted from known fields (no LLM)"]}
+
+    def draft(state: BuilderState) -> dict:
+        if structured is None:
+            raise RuntimeError("no model available for drafting")
+        samples = "\n\n".join(f"--- sample {i} ---\n{s.strip()}" for i, s in enumerate(state["samples"], 1))
+        prompt = f"Sample alert emails from one bank:\n\n{samples}"
+        if state.get("problems"):
+            prompt += ("\n\nYour previous answer produced these problems when tested:\n- "
+                       + "\n- ".join(state["problems"])
+                       + f"\nPrevious answer: {state.get('draft')}\nFix the answer.")
+        result = structured.invoke([SystemMessage(SYSTEM), HumanMessage(prompt)])
+        attempt = state.get("attempts", 0) + 1
+        return {"draft": result.model_dump(), "attempts": attempt, "log": [f"attempt {attempt}: drafted"]}
+
+    def build_and_test(state: BuilderState) -> dict:
+        try:
+            profile = draft_to_profile(ProfileDraft.model_validate(state["draft"]), state.get("sender"))
+            problems = check_profile(profile, state["samples"], state.get("expected"))
+        except Exception as exc:
+            return {"problems": [f"invalid draft: {exc}"], "passed": False, "log": [f"build failed: {exc}"]}
+        data = profile.model_dump(exclude_none=True)
+        text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+        return {"profile_yaml": text, "problems": problems, "passed": not problems,
+                "log": ["all samples parsed" if not problems else f"{len(problems)} problem(s)"]}
+
+    def route(state: BuilderState) -> str:
+        if state.get("passed") or state.get("attempts", 0) >= MAX_ATTEMPTS:
+            return END
+        return "draft"
+
+    def route_start(state: BuilderState) -> str:
+        return "infer" if state.get("expected") else "draft"
+
+    def route_after_infer(state: BuilderState) -> str:
+        return "build_and_test" if state.get("draft") else "draft"
+
+    g = StateGraph(BuilderState)
+    g.add_node("infer", infer)
+    g.add_node("draft", draft)
+    g.add_node("build_and_test", build_and_test)
+    g.add_conditional_edges(START, route_start, ["infer", "draft"])
+    g.add_conditional_edges("infer", route_after_infer, ["build_and_test", "draft"])
+    g.add_edge("draft", "build_and_test")
+    g.add_conditional_edges("build_and_test", route, ["draft", END])
+    return g.compile()

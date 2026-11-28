@@ -1,0 +1,62 @@
+# Meezan Bank (Pakistan) transaction alert emails.
+#
+# Example it handles:
+#   PKR 1,650.00 is Debited from your account xxx1234 with the following details:
+#   Mode : for card used
+#   Merchant Name : LEOPARDS ABPARA
+#   Transaction Date : 26-Nov-2026
+#   Transaction Time : 17:15
+#
+# See docs/bank-profiles.md for what every key means.
+
+id: meezan
+name: Meezan Bank
+country: PK
+currency: PKR
+
+match:
+  # The profile is used when the sender OR the body matches.
+  senders: [meezanbank.com]
+  body_regex:
+    - '(?i)(?:received to|debited from|credited to) your account \S+ with the following details'
+
+# Emails from the bank that are not transactions (skipped without calling the LLM).
+ignore_regex:
+  - '(?i)\bOTP\b'
+  - '(?i)one[- ]time password'
+
+amount_regex: '(?P<currency>PKR|Rs\.?)\s*(?P<amount>[\d,]+(?:\.\d{1,2})?)'
+account_regex: '(?i)your\s+(?:a/c|account)\s+(?P<account>[xX*]*\d{3,})'
+
+direction_words:
+  debit: [debited, deducted, withdrawn]
+  credit: [received, credited, deposited]
+
+# "Key : Value" lines. For each field, the first key found wins.
+fields:
+  date: [Transaction Date]
+  time: [Transaction Time]
+  merchant: [Merchant Name, Terminal Name, Beneficiary Name, Beneficiary Account, Sender Name]
+  mode: [Mode, Channel]
+  reference: [Transaction ID, Reference No]
+  description: [Narration, Remarks]
+
+date_formats: ['%d-%b-%Y', '%d-%m-%Y', '%d/%m/%Y']
+time_formats: ['%H:%M', '%H:%M:%S', '%I:%M %p']
+
+# Turn the bank's raw "Mode" text into a clean label (first match wins).
+# use_as_merchant: when no merchant line exists, use the raw mode text
+# (phone numbers removed) as the merchant, e.g. "JAZZ PREPAID".
+mode_labels:
+  - pattern: '(?i)\bATM\b'
+    label: ATM Withdrawal
+  - pattern: '(?i)prepaid|postpaid|top.?up'
+    label: Mobile Top-up
+    use_as_merchant: true
+  - pattern: '(?i)card'
+    label: Card Purchase
+  - pattern: '(?i)ibft|raast|transfer'
+    label: Funds Transfer
+  - pattern: '(?i)bill'
+    label: Bill Payment
+    use_as_merchant: true

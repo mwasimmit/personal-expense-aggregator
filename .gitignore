@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+
+# Your data - never commit
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+config.yaml
+expenses.xlsx
+*.xlsx
+*.csv
+!tests/fixtures/*.csv
+.env
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.claude/

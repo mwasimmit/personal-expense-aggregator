@@ -1,0 +1,78 @@
+# Default categories, copied into your database on first run.
+# After that, edit them in the dashboard (Settings -> Categories).
+#
+# kind:     expense  -> only used for money going out (debits)
+#           income   -> only used for money coming in (credits)
+#           transfer -> either direction (moving your own money)
+# keywords: lower-case words/phrases; if one appears in the merchant, mode or
+#           description, the category is chosen without calling the LLM.
+
+- name: Groceries
+  kind: expense
+  description: Supermarkets, grocery and convenience stores, daily household items
+  keywords: [grocery, supermarket, mart, carrefour, imtiaz, metro cash, al-fatah, chase up, naheed, green valley]
+- name: Food & Dining
+  kind: expense
+  description: Restaurants, cafes, bakeries, fast food and food delivery
+  keywords: [restaurant, cafe, coffee, bakery, foodpanda, kfc, mcdonald, pizza, burger, hardee, dining, biryani]
+- name: Medical
+  kind: expense
+  description: Pharmacies, hospitals, clinics, doctors and laboratory tests
+  keywords: [pharmacy, chemist, hospital, clinic, medical, laboratory, chughtai, shifa, dawakhana]
+- name: Transport & Fuel
+  kind: expense
+  description: Fuel stations, ride hailing, parking, tolls, vehicle maintenance
+  keywords: [petrol, fuel, pso, shell, total parco, attock petroleum, careem, uber, indrive, yango, bykea, motorway, parking]
+- name: Bills & Utilities
+  kind: expense
+  description: Electricity, gas, water and landline bills
+  keywords: [electric, iesco, lesco, k-electric, mepco, fesco, sngpl, ssgc, wasa, utility, bill payment]
+- name: Mobile & Internet
+  kind: expense
+  description: Mobile top-ups and packages, broadband and internet bills
+  keywords: [prepaid, postpaid, mobile top-up, ptcl, nayatel, stormfiber, internet]
+- name: Shopping
+  kind: expense
+  description: Clothing, electronics, online marketplaces and general retail
+  keywords: [daraz, amazon, aliexpress, temu, outfitters, khaadi, gul ahmed, sapphire, mall, store]
+- name: Luxury
+  kind: expense
+  description: High-end discretionary purchases such as jewellery, designer brands, premium gadgets
+  keywords: [jewel, jeweller, gold, designer, rolex, apple store]
+- name: Entertainment
+  kind: expense
+  description: Cinema, streaming subscriptions, games, events and hobbies
+  keywords: [cinema, cinepax, netflix, spotify, youtube, steam, playstation, tickets]
+- name: Education
+  kind: expense
+  description: School and university fees, tuition, courses and books
+  keywords: [school, college, university, academy, tuition, udemy, coursera, books]
+- name: Rent & Housing
+  kind: expense
+  description: Rent, home maintenance and repairs, furniture
+  keywords: [rent, maintenance, property, furniture]
+- name: Services & Courier
+  kind: expense
+  description: Courier and delivery companies, laundry, salons, repairs and other services
+  keywords: [leopards, tcs, trax, m&p, courier, laundry, salon, barber, repair]
+- name: Cash Withdrawal
+  kind: expense
+  description: Cash taken out at an ATM or bank counter (spent outside the bank)
+  keywords: [atm, cash withdrawal, atm cw]
+- name: Transfers
+  kind: transfer
+  description: Money moved between accounts or sent to/received from people (IBFT, Raast, wallets)
+  keywords: [ibft, funds transfer, raast, transfer, easypaisa, jazzcash, sadapay, nayapay]
+- name: Salary & Income
+  kind: income
+  description: Salary, pension, government payments, profit and dividends received
+  # agprpkka = Accountant General Pakistan Revenues (government salary payments)
+  keywords: [salary, payroll, agpr, agprpkka, pension, profit, dividend]
+- name: Other Income
+  kind: income
+  description: Any other money received that is not salary or a transfer
+  keywords: []
+- name: Other
+  kind: expense
+  description: Anything that does not fit another category
+  keywords: []

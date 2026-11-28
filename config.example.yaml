@@ -1,0 +1,29 @@
+# Example config.yaml. The real file lives in your data folder
+# (Windows: %LOCALAPPDATA%\expense-agg\config.yaml) and is written by
+# `expense-agg init` or the dashboard's Settings page.
+# Passwords are NOT stored here (OS keyring), see docs/configuration.md.
+
+currency: PKR
+review_threshold: 0.7
+
+llm:
+  provider: ollama            # ollama | openai_compatible
+  model: qwen2.5:3b
+  base_url: http://localhost:11434
+  num_ctx: 8192
+  temperature: 0.0
+  max_output_tokens: 600
+  keep_alive: 5m
+  disable_thinking: true      # null if your model rejects the "think" flag
+  timeout_seconds: 180
+
+email:
+  enabled: true
+  imap_host: imap.gmail.com
+  imap_port: 993
+  username: you@example.com
+  folder: INBOX
+  senders:
+    - meezanbank.com
+  initial_lookback_days: 30
+  max_per_run: 200
