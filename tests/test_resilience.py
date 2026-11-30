@@ -225,3 +225,16 @@ def test_changing_senders_restarts_the_lookback(make_pipeline, monkeypatch):
 def test_resolve_folder_falls_back_to_inbox():
     assert email_client.resolve_folder(FakeIMAP({}, has_all_mail=False), "auto") == "INBOX"
     assert email_client.resolve_folder(FakeIMAP({}), "Bank Alerts") == "Bank Alerts"
+
+
+def test_fetch_all_reads_every_batch_and_reimport_starts_over(make_pipeline, monkeypatch):
+    p = make_pipeline(FakeLLM(read_hbl))
+    p.cfg.email.senders, p.cfg.email.max_per_run = ["hbl.com"], 2
+    imap = FakeIMAP({str(i).encode(): HBL[i] for i in range(3)})
+    monkeypatch.setattr(email_client, "connect", lambda cfg, password=None: imap)
+    monkeypatch.setattr(p, "check_llm", lambda: (False, "skip profile suggestions"))
+    assert email_client.fetch_all(p, progress=lambda *_: None) == {"stored": 3}
+    p.add_manual({"amount": 500, "merchant": "Corner Cafe", "category": "Food & Dining", "txn_date": "2026-11-01"})
+    assert p.store.forget_email_imports() == 3
+    assert len(p.store.transactions_df()) == 1                 # the manual entry is kept
+    assert email_client.fetch_all(p, progress=lambda *_: None) == {"stored": 3}

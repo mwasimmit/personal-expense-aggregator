@@ -1,0 +1,16 @@
+Dear Customer,
+
+PKR 10,560.00 sent from your account xxx1234 with the following details:
+
+Beneficiary Account Title: : Z.ZAID
+
+Branch : G10 MARKAZ BR ISD
+
+Transaction Date : 29-Nov-2026
+
+Transaction Time : 23:04
+
+Fee: Fee: Rs.0.00
+
+DISCLAIMER:
+"The information contained in this message is confidential. If you have received this message in error, please return it to the sender at the above address".

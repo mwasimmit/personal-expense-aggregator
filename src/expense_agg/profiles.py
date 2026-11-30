@@ -55,6 +55,9 @@ class BankProfile(BaseModel):
     date_formats: list[str] = Field(default_factory=lambda: ["%d-%b-%Y"])
     time_formats: list[str] = Field(default_factory=lambda: ["%H:%M"])
     mode_labels: list[ModeLabel] = Field(default_factory=list)
+    # When there is no "Mode" line: labels matched against the sentence that
+    # holds the amount, e.g. "PKR 500 sent from your account" -> Funds Transfer.
+    sentence_modes: list[ModeLabel] = Field(default_factory=list)
 
     # ---------------------------------------------------------------- match
     def matches(self, sender: str | None, text: str) -> bool:
@@ -78,7 +81,13 @@ class BankProfile(BaseModel):
             raw = amount_m.group("currency").upper().rstrip(".")
             currency = self.currency if raw in ("RS", "") else raw
 
-        direction = self._direction(text)
+        # The sentence with the amount says what happened ("PKR 500 sent from your
+        # account"). Look there first, so words in a footer such as "if you have
+        # received this message in error" cannot flip a payment into income.
+        line_start = text.rfind("\n", 0, amount_m.start()) + 1
+        line_end = text.find("\n", amount_m.end())
+        sentence = text[line_start:line_end if line_end != -1 else len(text)]
+        direction = self._direction(sentence) or self._direction(text)
         if not direction:
             raise ParseError("could not tell debit from credit")
 
@@ -114,6 +123,11 @@ class BankProfile(BaseModel):
                 out.pop("time", None)
 
         raw_mode = out.get("mode")
+        if not raw_mode:
+            for rule in self.sentence_modes:
+                if re.search(rule.pattern, sentence):
+                    out["mode"] = rule.label
+                    break
         if raw_mode:
             for rule in self.mode_labels:
                 if re.search(rule.pattern, raw_mode):
@@ -140,7 +154,7 @@ class BankProfile(BaseModel):
         pairs: dict[str, str] = {}
         for m in KEY_VALUE_LINE.finditer(text):
             key = m.group("key").strip().lower()
-            value = m.group("value").strip()
+            value = m.group("value").strip().lstrip(":").strip()  # "Title: : Z.ZAID"
             if re.fullmatch(r"[\W_]*", value):  # "Narration : ." means empty
                 continue
             pairs.setdefault(key, value)

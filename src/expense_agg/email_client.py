@@ -284,3 +284,25 @@ def fetch_and_process(pipeline, since: date | None = None, progress=print,
             progress("New bank profile suggestion(s) waiting for your approval: dashboard Settings -> Bank profiles, "
                      "or `expense-agg profile suggestions`.")
     return counts
+
+
+def fetch_all(pipeline, progress=print, max_batches: int = 50) -> dict[str, int]:
+    """Run fetch_and_process repeatedly until no emails are waiting.
+
+    One run reads at most ``email.max_per_run`` emails (oldest first); a first
+    import of years of alerts needs several. Stops early when the LLM fails, so
+    a broken Ollama does not loop.
+    """
+    total: dict[str, int] = {}
+    for _ in range(max_batches):
+        batch = fetch_and_process(pipeline, progress=progress, suggest_profiles=False)
+        for key, value in batch.items():
+            total[key] = total.get(key, 0) + value
+        waiting = bool(pipeline.store.get_setting("retry_since_date"))
+        if not batch or not waiting or batch.get("llm_error"):
+            break
+    if pipeline.check_llm()[0]:
+        made = pipeline.suggest_profiles(progress=progress)
+        if any(m["status"] == "pending" for m in made):
+            progress("New bank profile suggestion(s) waiting for your approval: dashboard Settings -> Bank profiles.")
+    return total
