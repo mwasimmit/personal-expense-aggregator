@@ -273,6 +273,18 @@ class Store:
         )
         self.conn.commit()
 
+    def forget_email_imports(self) -> int:
+        """Delete every transaction imported from email and the processing log, so
+        the next fetch reads all bank emails again (e.g. after a bank profile fix).
+        Manual and imported-file transactions, categories and the merchant memory
+        (your category choices) are kept. Returns the number of deleted transactions."""
+        n = self.conn.execute("DELETE FROM transactions WHERE origin='email'").rowcount
+        self.conn.execute("DELETE FROM processed_messages")
+        self.conn.execute("DELETE FROM pending_reviews WHERE thread_id LIKE 'msg:%'")
+        self.conn.execute("DELETE FROM settings WHERE key IN ('last_fetch_date','retry_since_date','fetch_scope')")
+        self.conn.commit()
+        return n
+
     # ----------------------------------------- samples & profile suggestions
     def add_llm_sample(self, sender_key: str, text: str, fields: dict) -> None:
         self.conn.execute("INSERT INTO llm_samples(sender_key, text, fields, created_at) VALUES (?,?,?,?)",

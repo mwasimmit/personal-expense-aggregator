@@ -377,7 +377,7 @@ def ask_page():
 # ================================================================ Settings
 def settings():
     from expense_agg.credentials import IMAP_PASSWORD, get_secret, set_secret
-    from expense_agg.email_client import fetch_and_process, test_connection
+    from expense_agg.email_client import fetch_all, test_connection
     from expense_agg.llm import ollama_installed_models
 
     st.title("Settings")
@@ -425,10 +425,23 @@ def settings():
         if c3.button("Fetch new emails now", disabled=not cfg.email.enabled):
             with st.status("Fetching and processing...", expanded=True) as status:
                 try:
-                    counts = fetch_and_process(get_pipeline(), progress=st.write)
+                    counts = fetch_all(get_pipeline(), progress=st.write)
                     status.update(label=f"Done: {counts or 'no new emails'}", state="complete")
                 except Exception as exc:
                     status.update(label=f"Failed: {exc}", state="error")
+        with st.expander("Re-import all bank emails"):
+            st.caption("Use this after an app update improves how emails are read. It deletes the transactions "
+                       "imported from email and reads every bank email again. Manual entries, imported files and "
+                       "your category choices are kept.")
+            sure = st.checkbox("I understand: email transactions are deleted and imported again")
+            if st.button("Re-import now", disabled=not (sure and cfg.email.enabled)):
+                with st.status("Re-importing...", expanded=True) as status:
+                    try:
+                        st.write(f"Deleted {get_pipeline().store.forget_email_imports()} email transactions.")
+                        counts = fetch_all(get_pipeline(), progress=st.write)
+                        status.update(label=f"Done: {counts or 'no emails'}", state="complete")
+                    except Exception as exc:
+                        status.update(label=f"Failed: {exc}", state="error")
 
     with t_model:
         provider = st.radio("Provider", ["ollama", "openai_compatible"], horizontal=True,

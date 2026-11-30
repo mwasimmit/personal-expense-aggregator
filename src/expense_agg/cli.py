@@ -102,15 +102,33 @@ def doctor(skip_llm: bool = typer.Option(False, help="Do not send a test prompt 
 
 # ---------------------------------------------------------------- running
 @app.command()
-def fetch(since: Optional[str] = typer.Option(None, help="Read emails since YYYY-MM-DD (default: since last run).")):
+def fetch(since: Optional[str] = typer.Option(None, help="Read emails since YYYY-MM-DD (default: since last run)."),
+          reimport: bool = typer.Option(False, "--reimport",
+                                        help="Delete transactions imported from email and read all bank emails again "
+                                             "(after an app update fixes parsing). Manual entries and your category "
+                                             "choices are kept."),
+          all_batches: bool = typer.Option(True, "--all/--one-batch",
+                                           help="Keep going until no emails are waiting (default) or stop after "
+                                                "one batch of email.max_per_run.")):
     """Fetch new bank alert emails and process them."""
-    from .email_client import fetch_and_process
+    from .email_client import fetch_all, fetch_and_process
 
     p = _pipeline()
     if not p.cfg.email.enabled:
         console.print("[yellow]Email fetching is not set up.[/] Run: expense-agg init")
         raise typer.Exit(1)
+    if reimport:
+        if not typer.confirm("Delete all transactions imported from email and read the emails again?", default=False):
+            raise typer.Exit(0)
+        console.print(f"Deleted {p.store.forget_email_imports()} email transactions. Reading emails again...")
+    if all_batches and not since:
+        _fetch_summary(p, fetch_all(p, progress=console.print))
+        return
     counts = fetch_and_process(p, date.fromisoformat(since) if since else None, progress=console.print)
+    _fetch_summary(p, counts)
+
+
+def _fetch_summary(p, counts: dict[str, int]) -> None:
     console.print(f"[bold]Done:[/] {counts or 'no new emails'}")
     if pending := len(p.pending_reviews()):
         console.print(f"[yellow]{pending} transaction(s) need your review:[/] expense-agg review")
@@ -125,7 +143,7 @@ def watch(every: int = typer.Option(15, help="Minutes between fetches.")):
     while True:
         console.rule(datetime.now().strftime("%Y-%m-%d %H:%M"))
         try:
-            fetch(since=None)
+            fetch(since=None, reimport=False, all_batches=True)
         except typer.Exit:
             pass
         except Exception as exc:

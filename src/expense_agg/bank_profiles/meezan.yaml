@@ -7,6 +7,12 @@
 #   Transaction Date : 26-Nov-2026
 #   Transaction Time : 17:15
 #
+# Other layouts it handles (first line):
+#   PKR 10,560.00 sent from your account xxx1234 with the following details:
+#   PKR 2,000.00 sent to SOME STORE (MBL AC on account xxx1234 with the following details:
+#   PKR 5,000.00 received to your account xxx1234 with the following details:
+#   PKR 5,000.00 has been received in your MBL account xxx1234 ...
+#
 # See docs/bank-profiles.md for what every key means.
 
 id: meezan
@@ -18,7 +24,8 @@ match:
   # The profile is used when the sender OR the body matches.
   senders: [meezanbank.com]
   body_regex:
-    - '(?i)(?:received to|debited from|credited to) your account \S+ with the following details'
+    - '(?i)(?:received to|debited from|credited to|sent from) your account \S+ with the following details'
+    - '(?i)\bsent to .+ on account \S+ with the following details'
 
 # Emails from the bank that are not transactions (skipped without calling the LLM).
 ignore_regex:
@@ -29,17 +36,20 @@ amount_regex: '(?P<currency>PKR|Rs\.?)\s*(?P<amount>[\d,]+(?:\.\d{1,2})?)'
 account_regex: '(?i)your\s+(?:a/c|account)\s+(?P<account>[xX*]*\d{3,})'
 
 direction_words:
-  debit: [debited, deducted, withdrawn]
+  debit: [debited, deducted, withdrawn, sent, paid, transferred]
   credit: [received, credited, deposited]
 
 # "Key : Value" lines. For each field, the first key found wins.
 fields:
   date: [Transaction Date]
   time: [Transaction Time]
-  merchant: [Merchant Name, Terminal Name, Beneficiary Name, Beneficiary Account, Sender Name]
+  merchant: [Merchant Name, Terminal Name, Beneficiary Account Title, Beneficiary Name, Beneficiary Account, Sender Name]
   mode: [Mode, Channel]
   reference: [Transaction ID, Reference No]
   description: [Narration, Remarks]
+
+# "PKR 2,000.00 sent to SOME STORE (MBL AC on account ..." has no merchant line.
+merchant_regex: '(?i)\bsent to (?P<merchant>.+?)\s*\('
 
 date_formats: ['%d-%b-%Y', '%d-%m-%Y', '%d/%m/%Y']
 time_formats: ['%H:%M', '%H:%M:%S', '%I:%M %p']
@@ -50,6 +60,18 @@ time_formats: ['%H:%M', '%H:%M:%S', '%I:%M %p']
 mode_labels:
   - pattern: '(?i)\bATM\b'
     label: ATM Withdrawal
+  # Bill payers / utilities: the raw mode text names the company.
+  - pattern: '(?i)nayatel|kuickpay|iesco|sngpl|lesco|k-?electric|ptcl|wapda|\bfbr\b|\bgopb\b|1bill|psid'
+    label: Bill Payment
+    use_as_merchant: true
+  - pattern: '(?i)\bfee\b|\bfed\b|\bcharges?\b'
+    label: Other
+    use_as_merchant: true
+  - pattern: '(?i)remittance'
+    label: Account Credit
+  - pattern: '(?i)unsett|refund|reversal'
+    label: Card Purchase
+    use_as_merchant: true
   - pattern: '(?i)prepaid|postpaid|top.?up'
     label: Mobile Top-up
     use_as_merchant: true
@@ -60,3 +82,10 @@ mode_labels:
   - pattern: '(?i)bill'
     label: Bill Payment
     use_as_merchant: true
+
+# No "Mode" line: decide the payment method from the amount sentence.
+sentence_modes:
+  - pattern: '(?i)\bsent (?:from|to)\b'
+    label: Funds Transfer
+  - pattern: '(?i)\b(?:received|credited)\b'
+    label: Account Credit

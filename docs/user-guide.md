@@ -166,7 +166,7 @@ All commands: `expense-agg --help`.
 |---|---|
 | `init` | Setup wizard |
 | `doctor [--email] [--skip-llm]` | Check everything |
-| `fetch [--since YYYY-MM-DD]` | Read new bank emails |
+| `fetch [--since YYYY-MM-DD] [--reimport]` | Read new bank emails (`--reimport`: read all again after an update) |
 | `watch --every 15` | Fetch every 15 minutes until stopped |
 | `review` | Answer the review queue in the terminal |
 | `add 850 "Corner Cafe" --category "Food & Dining"` | Add a transaction |

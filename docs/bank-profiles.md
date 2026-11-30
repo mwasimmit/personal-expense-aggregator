@@ -70,7 +70,8 @@ ignore_regex:               # bank emails that are not transactions -> skipped
 amount_regex: '(?P<currency>PKR|Rs\.?)\s*(?P<amount>[\d,]+(?:\.\d{1,2})?)'
 account_regex: '(?i)your\s+(?:a/c|account)\s+(?P<account>[xX*]*\d{3,})'   # optional
 
-direction_words:            # the earliest word found decides
+direction_words:            # searched in the amount's sentence first, then the
+                            # whole email; the earliest word found decides
   debit: [debited, deducted, withdrawn]
   credit: [received, credited, deposited]
 
@@ -96,6 +97,10 @@ mode_labels:                # raw "Mode" text -> standard payment method
   - pattern: '(?i)prepaid'
     label: Mobile Top-up
     use_as_merchant: true   # no merchant line? use the mode text (numbers removed)
+
+sentence_modes:             # no "Mode" line? label from the amount sentence
+  - pattern: '(?i)\bsent (?:from|to)\b'
+    label: Funds Transfer
 ```
 
 Standard payment methods (use these labels so the dashboard groups them):

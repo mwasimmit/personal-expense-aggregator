@@ -64,3 +64,14 @@ def test_known_bank_email_without_amount_is_skipped_without_llm(make_pipeline):
             "Regards, Meezan Digital Banking Team")
     assert p.process_text(text, sender="no-reply@meezanbank.com")["status"] == "not_transaction"
     assert "extract" not in llm.calls
+
+
+def test_sent_transfers_are_debits_despite_footer():
+    """The disclaimer says 'received this message': it must not turn a payment into income."""
+    profiles = load_profiles()
+    for name, merchant in [("meezan_debit_sent_from.txt", "Z.ZAID"), ("meezan_debit_sent_to.txt", "HUSNAIN SUPER STORE")]:
+        text = fixture_text(name)
+        out = find_profile(profiles, None, text).parse(text)
+        assert out["direction"] == "debit", name
+        assert out["merchant"] == merchant
+        assert out["mode"] == "Funds Transfer"
