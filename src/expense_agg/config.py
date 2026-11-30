@@ -16,6 +16,9 @@ from platformdirs import user_data_dir
 from pydantic import BaseModel, Field
 
 APP_NAME = "expense-agg"
+# Upper limit for "read emails from the last N days" (10 years), shared by the
+# setup wizard and the dashboard so both accept the same values.
+MAX_LOOKBACK_DAYS = 3650
 
 
 def app_home() -> Path:
@@ -60,7 +63,7 @@ class EmailConfig(BaseModel):
     folder: str = "INBOX"
     # Only mail FROM these addresses or domains is read. Never scan the whole inbox.
     senders: list[str] = Field(default_factory=list)
-    initial_lookback_days: int = 30
+    initial_lookback_days: int = 30  # 1..MAX_LOOKBACK_DAYS
     max_per_run: int = 200
 
 
