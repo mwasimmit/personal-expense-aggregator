@@ -98,15 +98,15 @@ def overview():
         if by_cat.empty:
             st.caption("No spending this month.")
         else:
-            st.plotly_chart(charts.category_bars(by_cat, colors, CUR), use_container_width=True, theme="streamlit")
+            st.plotly_chart(charts.category_bars(by_cat, colors, CUR), width="stretch", theme="streamlit")
     with right:
         st.subheader("Received vs spent, last 12 months")
         st.plotly_chart(charts.income_vs_spending(an.monthly_totals(df, 12), CUR),
-                        use_container_width=True, theme="streamlit")
+                        width="stretch", theme="streamlit")
 
     st.subheader("Spending by category, last 6 months")
     st.plotly_chart(charts.category_trend(an.category_by_month(df, 6), colors, CUR),
-                    use_container_width=True, theme="streamlit")
+                    width="stretch", theme="streamlit")
 
     left, right = st.columns(2)
     with left:
@@ -115,7 +115,7 @@ def overview():
         if not tm.empty:
             st.plotly_chart(charts.single_series_bars(tm, "merchant", "total", CUR, horizontal=True,
                                                       height=max(220, 30 * len(tm) + 40)),
-                            use_container_width=True, theme="streamlit")
+                            width="stretch", theme="streamlit")
     with right:
         st.subheader("By payment method")
         src = an.by_source(df, month)
@@ -123,13 +123,13 @@ def overview():
             src_mode = src.groupby("mode")["amount"].sum().reset_index()
             st.plotly_chart(charts.single_series_bars(src_mode, "mode", "amount", CUR, horizontal=True,
                                                       height=max(220, 34 * len(src_mode) + 40)),
-                            use_container_width=True, theme="streamlit")
+                            width="stretch", theme="streamlit")
 
     left, right = st.columns(2)
     with left:
         st.subheader("Spending by day of week (all time)")
         st.plotly_chart(charts.single_series_bars(an.weekday_pattern(df), "weekday", "amount", CUR),
-                        use_container_width=True, theme="streamlit")
+                        width="stretch", theme="streamlit")
     with right:
         st.subheader(f"Budgets, {month}")
         budgets = an.budget_status(df, P.store.list_categories(), month)
@@ -147,7 +147,7 @@ def overview():
         st.subheader("Unusually large spending")
         st.caption("More than 2 standard deviations above the normal amount for its category.")
         st.dataframe(clean_transactions(unusual)[["txn_date", "amount", "category", "merchant", "mode"]],
-                     hide_index=True, use_container_width=True)
+                     hide_index=True, width="stretch")
 
 
 # ============================================================ Transactions
@@ -184,7 +184,7 @@ def transactions():
         table[col] = table[col].fillna("")
     table.insert(0, "delete", False)
     edited = st.data_editor(
-        table, hide_index=True, use_container_width=True, key="txn_editor",
+        table, hide_index=True, width="stretch", key="txn_editor",
         disabled=["id", "txn_date", "txn_time", "direction", "amount", "account", "origin", "category_source"],
         column_config={
             "id": None,
@@ -254,10 +254,10 @@ def review():
             idx = choices.index(item["suggested_category"]) if item["suggested_category"] in choices else 0
             choice = b.selectbox("Category", choices, index=idx, key=f"c_{item['thread_id']}")
             s, d = b.columns(2)
-            if s.button("Save", key=f"s_{item['thread_id']}", type="primary", use_container_width=True):
+            if s.button("Save", key=f"s_{item['thread_id']}", type="primary", width="stretch"):
                 P.resolve_review(item["thread_id"], category=choice)
                 st.rerun()
-            if d.button("Discard", key=f"d_{item['thread_id']}", use_container_width=True):
+            if d.button("Discard", key=f"d_{item['thread_id']}", width="stretch"):
                 P.resolve_review(item["thread_id"], discard=True)
                 st.rerun()
 
@@ -327,7 +327,7 @@ def import_page():
     if not up:
         return
     df = pd.read_excel(up) if up.name.lower().endswith(("xlsx", "xls")) else pd.read_csv(up)
-    st.dataframe(df.head(10), use_container_width=True)
+    st.dataframe(df.head(10), width="stretch")
     st.subheader("Match the columns")
     guessed = guess_mapping(list(df.columns))
     options = ["(none)"] + list(df.columns)
@@ -399,6 +399,9 @@ def settings():
                                  placeholder="(saved - leave empty to keep)" if has_pw else "")
         senders = st.text_input("Bank sender addresses or domains (comma separated)", ", ".join(cfg.email.senders),
                                 help="Only emails from these senders are read, e.g. meezanbank.com")
+        folder = st.text_input("Mail folder", cfg.email.folder,
+                               help="'auto' searches All Mail on Gmail (alerts that skip the inbox are found too), "
+                                    "otherwise INBOX. Or type a folder/label name.")
         # Clamp so a value saved by hand in config.yaml can never crash the page.
         lookback = st.number_input("First run: read emails from the last N days", 1, MAX_LOOKBACK_DAYS,
                                    min(max(cfg.email.initial_lookback_days, 1), MAX_LOOKBACK_DAYS))
@@ -407,6 +410,7 @@ def settings():
         if c1.button("Save", type="primary", key="save_email"):
             cfg.email.imap_host, cfg.email.imap_port, cfg.email.username = host, int(port), username.strip()
             cfg.email.senders = [s.strip() for s in senders.split(",") if s.strip()]
+            cfg.email.folder = folder.strip() or "auto"
             cfg.email.initial_lookback_days, cfg.email.enabled = int(lookback), enabled
             if password:
                 set_secret(IMAP_PASSWORD, password.replace(" ", ""))
@@ -461,7 +465,7 @@ def settings():
         cats["keywords"] = cats["keywords"].apply(", ".join)
         edited = st.data_editor(
             cats[["name", "kind", "description", "keywords", "monthly_budget"]], num_rows="dynamic",
-            hide_index=True, use_container_width=True, key="cat_editor",
+            hide_index=True, width="stretch", key="cat_editor",
             column_config={
                 "kind": st.column_config.SelectboxColumn(options=["expense", "income", "transfer"], required=True),
                 "monthly_budget": st.column_config.NumberColumn(f"Monthly budget ({CUR})", format="%,.0f"),
@@ -518,7 +522,7 @@ def settings():
         st.write(f"Your data folder: `{app_home()}`")
         st.caption("Back it up by copying this folder. Delete it to start over.")
         st.subheader("Recently processed emails")
-        st.dataframe(P.store.processing_log(), hide_index=True, use_container_width=True)
+        st.dataframe(P.store.processing_log(), hide_index=True, width="stretch")
 
 
 PAGES = {

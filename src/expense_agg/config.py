@@ -60,7 +60,9 @@ class EmailConfig(BaseModel):
     imap_host: str = "imap.gmail.com"
     imap_port: int = 993
     username: str = ""
-    folder: str = "INBOX"
+    # "auto" = the server's All Mail folder if it has one (Gmail), else INBOX.
+    # Or name a folder/label, e.g. "INBOX" or "Bank Alerts".
+    folder: str = "auto"
     # Only mail FROM these addresses or domains is read. Never scan the whole inbox.
     senders: list[str] = Field(default_factory=list)
     initial_lookback_days: int = 30  # 1..MAX_LOOKBACK_DAYS

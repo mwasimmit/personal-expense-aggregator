@@ -54,3 +54,13 @@ def test_otp_is_ignored(meezan):
 def test_missing_date_raises(meezan):
     with pytest.raises(ParseError):
         meezan.parse("PKR 500.00 is Debited from your account xxx1234 with the following details:\nMode : X")
+
+
+def test_known_bank_email_without_amount_is_skipped_without_llm(make_pipeline):
+    from tests.conftest import FakeLLM
+    llm = FakeLLM()
+    p = make_pipeline(llm)
+    text = ("Dear Customer, You have successfully logged on to Meezan bank Internet Banking at: 01-Oct-2026.\n"
+            "Regards, Meezan Digital Banking Team")
+    assert p.process_text(text, sender="no-reply@meezanbank.com")["status"] == "not_transaction"
+    assert "extract" not in llm.calls

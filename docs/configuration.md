@@ -24,7 +24,7 @@ email:
   imap_host: imap.gmail.com
   imap_port: 993
   username: you@gmail.com
-  folder: INBOX          # or a label/folder your bank alerts are filtered into
+  folder: auto           # "auto" = All Mail on Gmail, else INBOX; or a label/folder name
   senders: [meezanbank.com]
   initial_lookback_days: 30
   max_per_run: 200

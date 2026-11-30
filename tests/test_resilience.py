@@ -89,7 +89,7 @@ def test_fetch_keeps_since_date_until_failures_succeed(make_pipeline, monkeypatc
     p.cfg.email.senders = ["hbl.com"]
     seen_since = []
 
-    def fake_fetch(cfg, since):
+    def fake_fetch(cfg, since, **_):
         seen_since.append(since)
         yield FetchedEmail("<f1>", "alerts@hbl.com", "HBL alert", "", HBL[0])
 
@@ -160,3 +160,68 @@ def test_no_samples_from_known_banks_or_without_sender(make_pipeline):
     p.process_text(fixture_text("meezan_debit_card.txt"), sender="alerts@meezanbank.com")
     p.process_text(HBL[0])                            # pasted SMS: no sender
     assert p.store.senders_needing_profile(min_samples=1) == []
+
+
+# ------------------------------------------------- fetch scope and backlog
+class FakeIMAP:
+    """Just enough IMAP for fetch_messages: LIST, SELECT, SEARCH, FETCH."""
+
+    def __init__(self, mails: dict[bytes, str], has_all_mail=True):
+        self.mails, self.has_all_mail, self.selected = mails, has_all_mail, None
+
+    def list(self):
+        rows = [rb'(\HasNoChildren) "/" "INBOX"']
+        if self.has_all_mail:
+            rows.append(rb'(\All \HasNoChildren) "/" "[Gmail]/All Mail"')
+        return "OK", rows
+
+    def select(self, name, readonly=True):
+        self.selected = name
+        return "OK", [str(len(self.mails)).encode()]
+
+    def uid(self, cmd, *args):
+        if cmd == "search":
+            return "OK", [b" ".join(self.mails)]
+        uids = args[0].split(b",") if isinstance(args[0], bytes) else [args[0]]
+        out = []
+        for u in uids:
+            raw = f"Message-ID: <m{u.decode()}>\r\nFrom: alerts@hbl.com\r\nSubject: s{u.decode()}\r\n\r\n{self.mails[u]}"
+            out.append((b"1 (UID " + u + b" BODY[] {1}", raw.encode()))
+        return "OK", out
+
+    def logout(self):
+        pass
+
+
+def test_fetch_uses_all_mail_and_works_through_a_backlog(make_pipeline, monkeypatch):
+    p = make_pipeline(FakeLLM(read_hbl))
+    p.cfg.email.senders, p.cfg.email.max_per_run = ["hbl.com"], 2
+    imap = FakeIMAP({str(i).encode(): HBL[i] for i in range(3)})
+    monkeypatch.setattr(email_client, "connect", lambda cfg, password=None: imap)
+    monkeypatch.setattr(p, "check_llm", lambda: (True, "ok"))
+    first = fetch_and_process(p, progress=lambda *_: None, suggest_profiles=False)
+    assert imap.selected == '"[Gmail]/All Mail"'
+    assert first == {"stored": 2}
+    assert p.store.get_setting("retry_since_date")          # one email still waiting
+    second = fetch_and_process(p, progress=lambda *_: None, suggest_profiles=False)
+    assert second == {"stored": 1}                           # the remaining one, not the same two again
+    assert p.store.get_setting("retry_since_date") == ""
+
+
+def test_changing_senders_restarts_the_lookback(make_pipeline, monkeypatch):
+    p = make_pipeline(FakeLLM(read_hbl))
+    p.cfg.email.senders = ["hbl.com"]
+    seen = []
+    monkeypatch.setattr(email_client, "fetch_messages", lambda cfg, since, **_: seen.append(since) or iter(()))
+    monkeypatch.setattr(p, "check_llm", lambda: (True, "ok"))
+    fetch_and_process(p, progress=lambda *_: None, suggest_profiles=False)
+    fetch_and_process(p, progress=lambda *_: None, suggest_profiles=False)
+    p.cfg.email.senders = ["meezanbank.com"]
+    fetch_and_process(p, progress=lambda *_: None, suggest_profiles=False)
+    assert seen[1] > seen[0]       # same senders: continues from the last fetch
+    assert seen[2] == seen[0]      # new senders: full first-run lookback again
+
+
+def test_resolve_folder_falls_back_to_inbox():
+    assert email_client.resolve_folder(FakeIMAP({}, has_all_mail=False), "auto") == "INBOX"
+    assert email_client.resolve_folder(FakeIMAP({}), "Bank Alerts") == "Bank Alerts"
