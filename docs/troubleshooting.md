@@ -16,7 +16,9 @@ expense-agg doctor --email
 | LLM error mentioning "thinking" / "think" | Set `llm.disable_thinking: null` in config.yaml. |
 | LLM is very slow | First call loads the model (10–30 s). Use a 3B model, close heavy apps, keep `keep_alive: 5m` so it stays loaded between emails. Known banks need no LLM at all: add a bank profile. |
 | IMAP login failed | Use an **app password**, not your normal password; check 2-Step Verification is on; check the IMAP server. Outlook.com personal accounts may not allow app passwords (see user guide). |
-| Fetch finds 0 emails | Check `email.senders` matches the **From** address of an alert; check `email.folder` (Gmail labels are folders, e.g. `"Bank Alerts"`); use `expense-agg fetch --since 2026-01-01`. |
+| Fetch finds 0 emails | Settings → Email → **Test connection** shows how many bank emails it can see. Check `email.senders` matches the **From** address of a real alert exactly (e.g. `no-reply@` vs `noreply@`). Keep `email.folder: auto`: Gmail filters often archive alerts so they are not in INBOX. Then `expense-agg fetch --since 2024-01-01`. |
+| The connection test shows thousands of messages | Older versions reported the whole folder. Update the app; it now counts only emails from your bank senders. |
+| Only some old emails were read | Each run reads at most `max_per_run` (200) emails, oldest first. Run `fetch` again until it stops saying "more emails are waiting". |
 | `fetch` says "will be retried next run" | The LLM was unavailable. Fix Ollama (see `doctor`); the next `fetch` picks those emails up again (up to 3 tries). |
 | No profile suggestion for my bank | It needs 3 LLM-read emails from the same sender domain. Check with `expense-agg profile suggest`. If the drafted profile failed its tests, it tries again after 3 more emails, or use `profile draft`. |
 | Emails processed but "invalid" | Look at Settings → Data (processing log) for the error. Save the email text to a file and run `expense-agg parse email.txt` to see each step. |

@@ -17,6 +17,8 @@ the whole flow can be read in :func:`build_graph`.
 
 from __future__ import annotations
 
+import re
+
 import operator
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -68,6 +70,10 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
         text = state.get("text") or ""
         if prof.should_ignore(text):
             return {"status": "not_transaction", "trace": ["regex_parse: ignored (not a transaction)"]}
+        if not re.search(prof.amount_regex, text):
+            # A known bank's email with no money amount in it (login alert, biller
+            # registration, newsletter) is not a transaction: skip it, no LLM call.
+            return {"status": "not_transaction", "trace": ["regex_parse: no amount -> not a transaction"]}
         try:
             fields = prof.parse(text)
         except ParseError as exc:

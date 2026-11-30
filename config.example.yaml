@@ -22,7 +22,7 @@ email:
   imap_host: imap.gmail.com
   imap_port: 993
   username: you@example.com
-  folder: INBOX
+  folder: auto           # "auto" = Gmail All Mail (finds alerts that skip the inbox), else INBOX; or a label name
   senders:
     - meezanbank.com
   initial_lookback_days: 30
