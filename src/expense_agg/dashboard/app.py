@@ -14,7 +14,7 @@ import pandas as pd
 import streamlit as st
 
 from expense_agg import analytics as an
-from expense_agg.config import EMAIL_PRESETS, app_home, load_config, save_config
+from expense_agg.config import EMAIL_PRESETS, MAX_LOOKBACK_DAYS, app_home, load_config, save_config
 from expense_agg.dashboard import charts
 from expense_agg.export import clean_transactions, export_excel
 from expense_agg.graph import summarize_result
@@ -399,7 +399,9 @@ def settings():
                                  placeholder="(saved - leave empty to keep)" if has_pw else "")
         senders = st.text_input("Bank sender addresses or domains (comma separated)", ", ".join(cfg.email.senders),
                                 help="Only emails from these senders are read, e.g. meezanbank.com")
-        lookback = st.number_input("First run: read emails from the last N days", 1, 730, cfg.email.initial_lookback_days)
+        # Clamp so a value saved by hand in config.yaml can never crash the page.
+        lookback = st.number_input("First run: read emails from the last N days", 1, MAX_LOOKBACK_DAYS,
+                                   min(max(cfg.email.initial_lookback_days, 1), MAX_LOOKBACK_DAYS))
         enabled = st.toggle("Fetch emails", cfg.email.enabled)
         c1, c2, c3 = st.columns(3)
         if c1.button("Save", type="primary", key="save_email"):

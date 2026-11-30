@@ -9,11 +9,12 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
+import click
 import typer
 from rich.console import Console
 from rich.table import Table
 
-from .config import EMAIL_PRESETS, app_home, config_path, load_config, save_config, user_profiles_dir
+from .config import EMAIL_PRESETS, MAX_LOOKBACK_DAYS, app_home, config_path, load_config, save_config, user_profiles_dir
 
 app = typer.Typer(help="Personal Expense Aggregator - local, private, LLM-assisted expense tracking.",
                   no_args_is_help=True, add_completion=False)
@@ -69,8 +70,10 @@ def init():
         senders = typer.prompt("Bank alert sender address(es) or domain(s), comma separated",
                                default=",".join(cfg.email.senders) or "meezanbank.com")
         cfg.email.senders = [s.strip() for s in senders.split(",") if s.strip()]
-        cfg.email.initial_lookback_days = int(typer.prompt("On first run, read emails from the last N days",
-                                                           default=str(cfg.email.initial_lookback_days)))
+        cfg.email.initial_lookback_days = typer.prompt(
+            f"On first run, read emails from the last N days (1-{MAX_LOOKBACK_DAYS})",
+            default=min(max(cfg.email.initial_lookback_days, 1), MAX_LOOKBACK_DAYS),
+            type=click.IntRange(1, MAX_LOOKBACK_DAYS))
         cfg.email.enabled = True
         from .email_client import test_connection
         try:
