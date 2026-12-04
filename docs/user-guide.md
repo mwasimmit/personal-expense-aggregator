@@ -213,6 +213,17 @@ schtasks /Create /TN "ExpenseAggFetch" /SC MINUTE /MO 30 /TR "\"C:\code\personal
 * **Cash and other banks**: dashboard → **Add** → *Fill a form*. Leave the
   category on *(auto-detect)* to let the agent choose.
 * **SMS-only banks**: dashboard → **Add** → *Paste an SMS or email*.
+* **An SMS export** (columns like `DateTime`, `Contact`, `Content`, from any
+  phone SMS-backup app): dashboard → **Import**, or `expense-agg import sms.csv`.
+  No conversion needed. The app recognizes the file, lists the senders and ticks
+  the ones that look like banks (short codes or names, not phone numbers). Each
+  message that mentions an amount is read by the agent exactly like an email:
+  regex for known formats, the local LLM for others. Messages without a date
+  use the time they arrived. After 5 LLM reads from the same sender, the agent
+  tries to learn a regex profile; approve it and the rest import instantly. A
+  transaction you got both by email and by SMS is stored once. Importing the
+  same file again adds nothing. In the terminal, choose senders with
+  `--contact 8079 --contact MEEZANBANK`.
 * **Many at once**: dashboard → **Import**, or `expense-agg import file.csv`.
   Download the template from the Import page. Bank statements with separate
   *Debit* and *Credit* columns are supported, and columns are matched by name.

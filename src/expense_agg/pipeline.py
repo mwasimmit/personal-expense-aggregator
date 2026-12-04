@@ -44,7 +44,7 @@ class Pipeline:
         return result
 
     def process_text(self, text: str, sender: str | None = None, subject: str | None = None,
-                     source_id: str | None = None, origin: str = "email") -> dict:
+                     source_id: str | None = None, origin: str = "email", received_at: str | None = None) -> dict:
         """Process one email/SMS body. Safe to call twice: the second run is a no-op."""
         source_id = source_id or "text:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         if self.store.is_processed(source_id):
@@ -53,7 +53,8 @@ class Pipeline:
         # A retry after an LLM error must start from a clean state, not the old checkpoint.
         self.checkpointer.delete_thread(thread_id)
         result = self._run(
-            {"origin": origin, "source_id": source_id, "sender": sender, "subject": subject, "text": text},
+            {"origin": origin, "source_id": source_id, "sender": sender, "subject": subject, "text": text,
+             "received_at": received_at},
             thread_id=thread_id,
         )
         detail = "; ".join(result.get("errors") or []) or None

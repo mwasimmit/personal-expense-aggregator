@@ -21,7 +21,7 @@ MODES = ["Card Purchase", "ATM Withdrawal", "Funds Transfer", "Mobile Top-up", "
          "Online Payment", "Cash", "Account Credit", "Other"]
 Mode = Literal["Card Purchase", "ATM Withdrawal", "Funds Transfer", "Mobile Top-up", "Bill Payment",
                "Online Payment", "Cash", "Account Credit", "Other"]
-Origin = Literal["email", "manual", "import"]
+Origin = Literal["email", "sms", "manual", "import"]
 CategorySource = Literal["user", "memory", "rule", "llm", "default"]
 
 
@@ -89,7 +89,10 @@ def merchant_key(merchant: str | None, mode: str | None = None) -> str | None:
 
 
 def sender_key(sender: str | None) -> str | None:
-    """'Alerts <alerts@HBL.com>' -> 'hbl.com' (banks send from several addresses, one domain)."""
+    """'Alerts <alerts@HBL.com>' -> 'hbl.com' (banks send from several addresses, one domain).
+    SMS senders are passed as 'sms:<contact>' and kept as they are."""
+    if sender and sender.strip().lower().startswith("sms:"):
+        return sender.strip().lower()
     if not sender or "@" not in sender:
         return None
     return sender.strip().strip("<>").rsplit("@", 1)[-1].strip(" >").lower() or None

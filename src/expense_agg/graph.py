@@ -33,13 +33,21 @@ from .models import Transaction, merchant_key, sender_key
 from .profiles import BankProfile, ParseError, find_profile
 
 
+MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+DATE_IN_TEXT = re.compile(
+    rf"\b\d{{4}}-\d{{1,2}}-\d{{1,2}}\b|\b\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}\b"
+    rf"|\b\d{{1,2}}[-/ ]{MONTHS}\b|\b{MONTHS}[-/ ]\d{{1,2}}\b", re.IGNORECASE)
+TIME_IN_TEXT = re.compile(r"\b\d{1,2}:\d{2}\b")
+
+
 class PipelineState(TypedDict, total=False):
     # ---- input
-    origin: Literal["email", "manual", "import"]
+    origin: Literal["email", "sms", "manual", "import"]
     source_id: str | None
     sender: str | None
     subject: str | None
     text: str | None          # email/SMS body as plain text
+    received_at: str | None   # when the email/SMS arrived (ISO); fallback date/time
     manual: dict | None       # already-structured fields (manual form / CSV row)
     # ---- working data
     profile_id: str | None
@@ -90,6 +98,9 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
         if not result.is_transaction:
             return {"status": "not_transaction", "trace": ["llm_extract: not a transaction"]}
         fields = result.model_dump(exclude={"is_transaction"})
+        # Small models sometimes write the word "null" instead of leaving a field empty.
+        fields = {k: (None if isinstance(v, str) and v.strip().lower() in ("", "null", "none", "n/a") else v)
+                  for k, v in fields.items()}
         fields["txn_date"] = fields.pop("date")
         fields["txn_time"] = fields.pop("time")
         if prof := by_id.get(state.get("profile_id") or ""):
@@ -98,6 +109,13 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
         # Grounding checks: never trust LLM output that is not in the source text.
         text = state.get("text") or ""
         notes, force_review = [], False
+        # No date/time in the text at all (common in SMS)? Then a date from the model
+        # is a guess (often "today"): drop it, so validate uses when the message arrived.
+        if fields.get("txn_date") and not DATE_IN_TEXT.search(text):
+            fields["txn_date"] = None
+            notes.append("no date in text -> date the message arrived")
+        if fields.get("txn_time") and not TIME_IN_TEXT.search(text):
+            fields["txn_time"] = None
         cur = (fields.get("currency") or "").upper()
         if not cur or cur not in text.upper():
             fields["currency"] = prof.currency if prof else cfg.currency
@@ -124,6 +142,12 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
     def validate(state: PipelineState) -> dict:
         fields = dict(state.get("manual") or state.get("extracted") or {})
         fields.setdefault("currency", cfg.currency)
+        # Many SMS alerts carry no date ("Rs.500 paid at X"): use when it arrived.
+        if received := state.get("received_at"):
+            if not fields.get("txn_date"):
+                fields["txn_date"] = received[:10]
+                if not fields.get("txn_time") and len(received) >= 16:
+                    fields["txn_time"] = received[11:16]
         fields["origin"] = state.get("origin", "email")
         fields["source_id"] = state.get("source_id")
         try:
@@ -139,6 +163,12 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
     def dedupe(state: PipelineState) -> dict:
         if store.exists(state["txn_id"]):
             return {"status": "duplicate", "trace": ["dedupe: already stored"]}
+        txn = state["transaction"]
+        # Banks often send the same transaction by email AND by SMS, worded
+        # differently. Same day, amount, direction and minute from the other
+        # channel is the same transaction.
+        if txn["origin"] in ("email", "sms") and store.similar_exists(txn, other_origin=True):
+            return {"status": "duplicate", "trace": ["dedupe: same transaction already stored from the other channel"]}
         return {"trace": ["dedupe: new"]}
 
     def categorize(state: PipelineState) -> dict:
