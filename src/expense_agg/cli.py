@@ -209,12 +209,20 @@ def review():
 
 @app.command("import")
 def import_file(file: Path = typer.Argument(..., exists=True),
-                monthfirst: bool = typer.Option(False, help="Dates are MM/DD/YYYY instead of DD/MM/YYYY.")):
-    """Import a CSV/Excel file. Columns are matched by name (date, amount, debit, credit, merchant...)."""
+                monthfirst: bool = typer.Option(False, help="Dates are MM/DD/YYYY instead of DD/MM/YYYY."),
+                contact: Optional[list[str]] = typer.Option(
+                    None, "--contact", "-c",
+                    help="SMS exports: read only messages from this sender (repeat for several). "
+                         "Default: senders that look like banks.")):
+    """Import a CSV/Excel file: a statement/sheet with amount columns, or an SMS export
+    (DateTime, Contact, Content) whose messages are read by the agent like emails."""
     import pandas as pd
-    from .importers import guess_mapping, import_frame
+    from .importers import detect_message_columns, guess_mapping, import_frame
 
     df = pd.read_excel(file) if file.suffix.lower() in (".xlsx", ".xls") else pd.read_csv(file)
+    if cols := detect_message_columns(list(df.columns)):
+        _import_sms(df, cols, contact, dayfirst=not monthfirst)
+        return
     mapping = guess_mapping(list(df.columns))
     console.print(f"Column mapping: {mapping}")
     if "txn_date" not in mapping or not ({"amount", "debit_amount", "credit_amount"} & set(mapping)):
@@ -222,6 +230,48 @@ def import_file(file: Path = typer.Argument(..., exists=True),
         raise typer.Exit(1)
     counts = import_frame(_pipeline(), df, mapping, dayfirst=not monthfirst)
     console.print(f"[bold]Done:[/] {counts}")
+
+
+def _import_sms(df, cols: dict, contacts: Optional[list[str]], dayfirst: bool) -> None:
+    from .importers import import_messages, message_senders
+
+    p = _pipeline()
+    senders = message_senders(df, cols, p.cfg.currency)
+    table = Table("Contact", "Messages", "With an amount", "Import?")
+    chosen = set(contacts) if contacts else set(senders.loc[senders["suggested"], "contact"])
+    for r in senders.head(25).itertuples():
+        table.add_row(r.contact, str(r.messages), str(r.with_amount), "yes" if r.contact in chosen else "")
+    console.print(f"SMS export detected: text={cols['text']!r}, sender={cols['sender']!r}, "
+                  f"date={cols['datetime']!r}")
+    console.print(table)
+    if not chosen:
+        console.print("[yellow]No bank-like sender found.[/] Pick one with --contact NAME (see the table).")
+        raise typer.Exit(1)
+    if not typer.confirm(f"Read the messages with an amount from: {', '.join(sorted(chosen))}?", default=True):
+        raise typer.Exit(0)
+    llm_ok, llm_msg = p.check_llm()
+    if not llm_ok:
+        console.print(f"[yellow]{llm_msg}[/] Messages in an unknown format will fail until Ollama runs.")
+
+    def on_suggestion(made: list[dict]) -> bool:
+        for m in made:
+            [sugg] = [x for x in p.store.list_suggestions(None) if x["sender_key"] == m["sender_key"]]
+            console.print(f"\n[bold]The agent learned a regex profile for {m['sender_key']}[/] from its LLM reads:")
+            console.print(sugg["profile_yaml"])
+            if typer.confirm("Use it for the remaining messages (much faster, no LLM)?", default=True):
+                console.print(f"Saved {p.accept_suggestion(m['sender_key'])}")
+            else:
+                p.reject_suggestion(m["sender_key"])
+        return True
+
+    def progress(i: int, n: int, status: str) -> None:
+        if i == 1 or i == n or i % 10 == 0:
+            console.print(f"  {i}/{n} messages read (last: {status})")
+
+    counts = import_messages(p, df, cols, chosen, dayfirst, progress=progress, on_suggestion=on_suggestion)
+    console.print(f"[bold]Done:[/] {counts}")
+    if pending := len(p.pending_reviews()):
+        console.print(f"[yellow]{pending} transaction(s) need your review:[/] expense-agg review")
 
 
 @app.command()

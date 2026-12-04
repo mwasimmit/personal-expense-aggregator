@@ -147,6 +147,21 @@ class Store:
     def exists(self, txn_id: str) -> bool:
         return self.conn.execute("SELECT 1 FROM transactions WHERE id=?", (txn_id,)).fetchone() is not None
 
+    def similar_exists(self, txn: dict, other_origin: bool = True) -> bool:
+        """Is there a transaction on the same day, amount and direction (and the same
+        minute, when both have a time) that came from another email/SMS channel?"""
+        sql = ("SELECT txn_time FROM transactions WHERE txn_date=? AND ABS(amount-?)<0.005 AND direction=?"
+               " AND origin IN ('email','sms')")
+        params: list = [txn["txn_date"], float(txn["amount"]), txn["direction"]]
+        if other_origin:
+            sql += " AND origin<>?"
+            params.append(txn["origin"])
+        mine = (txn.get("txn_time") or "")[:5]
+        for (other,) in self.conn.execute(sql, params).fetchall():
+            if not mine or not other or other[:5] == mine:
+                return True
+        return False
+
     def insert_transaction(self, txn: Transaction) -> str:
         txn_id = txn.fingerprint()
         row = txn.model_dump(mode="json")

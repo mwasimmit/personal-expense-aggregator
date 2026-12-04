@@ -19,7 +19,7 @@ ordinary laptop with no GPU.**
 - **Dashboard:** monthly KPIs, category breakdown, trends, top merchants,
   payment methods, budgets, unusual spending, and an Excel export.
 - **Anything else:** add cash and other-bank transactions by form, pasted SMS,
-  or CSV/Excel import.
+  CSV/Excel import, or a whole **SMS export** (each message read by the agent).
 - **Ask in plain English:** a tool-calling agent answers *"How much did I spend
   on food this month?"* from exact figures.
 - **100% local, free and open source:** Ollama + SQLite. No cloud and no
@@ -96,7 +96,7 @@ Step-by-step instructions, including how to get an email **app password**:
 | `expense-agg dashboard` | Open the Streamlit dashboard |
 | `expense-agg review` | Answer the review queue in the terminal |
 | `expense-agg add 850 "Corner Cafe" --category "Food & Dining"` | Add a transaction by hand |
-| `expense-agg import statement.csv` | Import a CSV/Excel statement |
+| `expense-agg import statement.csv` | Import a CSV/Excel statement, or an SMS export (DateTime, Contact, Content) |
 | `expense-agg export report.xlsx` | Excel workbook with report sheets |
 | `expense-agg ask "Where did my money go this month?"` | Q&A agent |
 | `expense-agg profile suggestions` | Approve bank profiles the agent learned |

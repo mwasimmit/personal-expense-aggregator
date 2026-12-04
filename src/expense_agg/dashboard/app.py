@@ -318,15 +318,20 @@ def show_result(result: dict) -> None:
 
 # ================================================================== Import
 def import_page():
-    from expense_agg.importers import TARGET_FIELDS, guess_mapping, import_frame, template_frame
+    from expense_agg.importers import (TARGET_FIELDS, detect_message_columns, guess_mapping, import_frame,
+                                       template_frame)
 
     st.title("Import from a file")
     st.download_button("Download a template CSV", template_frame().to_csv(index=False).encode("utf-8-sig"),
                        "expense_template.csv", "text/csv")
-    up = st.file_uploader("CSV or Excel file (bank statement or your own sheet)", type=["csv", "xlsx", "xls"])
+    up = st.file_uploader("CSV or Excel file: a bank statement, your own sheet, or an SMS export "
+                          "(DateTime, Contact, Content)", type=["csv", "xlsx", "xls"])
     if not up:
         return
     df = pd.read_excel(up) if up.name.lower().endswith(("xlsx", "xls")) else pd.read_csv(up)
+    if msg_cols := detect_message_columns(list(df.columns)):
+        sms_import(df, msg_cols)
+        return
     st.dataframe(df.head(10), width="stretch")
     st.subheader("Match the columns")
     guessed = guess_mapping(list(df.columns))
@@ -346,6 +351,44 @@ def import_page():
         bar = st.progress(0.0)
         counts = import_frame(P, df, mapping, dayfirst, progress=lambda i, n: bar.progress(i / n))
         st.success(f"Done: {counts}")
+
+
+def sms_import(df: pd.DataFrame, cols: dict) -> None:
+    """SMS export: no amount columns, so each message is read by the agent like an email."""
+    from expense_agg.importers import import_messages, message_senders
+
+    st.info(f"SMS export detected ({len(df)} messages). Each message is read by the agent, like an email: "
+            "known formats by regex, others by the local LLM (about 15 s each). Only messages that mention "
+            "an amount are read, so personal chats are skipped.")
+    senders = message_senders(df, cols, CFG.currency)
+    st.caption("Tick the senders to import. Banks use short codes or names; phone numbers are usually people.")
+    picked = st.data_editor(
+        senders.rename(columns={"suggested": "import"}), hide_index=True, width="stretch", key="sms_senders",
+        disabled=["contact", "messages", "with_amount"],
+        column_config={"contact": "Sender", "messages": "Messages", "with_amount": "With an amount",
+                       "import": st.column_config.CheckboxColumn("Import?")})
+    chosen = set(picked.loc[picked["import"], "contact"])
+    dayfirst = st.checkbox("Dates are day-first (26/11/2026)", value=True, key="sms_dayfirst")
+    todo = int(picked.loc[picked["import"], "with_amount"].sum())
+    if st.button(f"Read {todo} messages", type="primary", disabled=not todo):
+        bar = st.progress(0.0, text="Reading messages...")
+        learned: list[str] = []
+
+        def stop_for_profile(made: list[dict]) -> bool:
+            learned.extend(m["sender_key"] for m in made)
+            return False  # stop: the user approves the profile, then the rest runs on regex
+
+        counts = import_messages(
+            P, df, cols, chosen, dayfirst,
+            progress=lambda i, n, s: bar.progress(i / n, text=f"Read {i} of {n} (last: {s})"),
+            on_suggestion=stop_for_profile)
+        st.success(f"Done: {counts}")
+        if learned:
+            st.warning(f"The agent learned how to read messages from **{', '.join(learned)}**. Approve it in "
+                       "Settings → Bank profiles, then press the button above again: the remaining "
+                       f"{counts.get('stopped_for_profile', 0)} messages are then read instantly, without the LLM.")
+        if pending := len(P.pending_reviews()):
+            st.info(f"{pending} transaction(s) wait for your review on the Review page.")
 
 
 # ===================================================================== Ask
