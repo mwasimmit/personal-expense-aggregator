@@ -139,6 +139,7 @@ REAL = [
     "Rs.5,000 withdrawn from ATM BLUE AREA. Never share your PIN or OTP with anyone.",
     "PKR 50.00 cashback credited to your account xx0923.",
     "Txn of PKR 2,000 reversed to your account xx0923.",
+    "PKR 25,000.00 INWARD CLEARING VIA CHEQUE NO: 10000001 at G11 MARKAZ BR against A/C xxxxxx0923.",
 ]
 
 

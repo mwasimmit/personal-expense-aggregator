@@ -272,7 +272,11 @@ def _import_sms(df, cols: dict, contacts: Optional[list[str]], dayfirst: bool) -
         return True
 
     def progress(i: int, n: int, status: str) -> None:
-        if i == 1 or i == n or i % 10 == 0:
+        if i == 0:
+            console.print(f"  Reading {n} messages (the first can take a minute while the model loads)...")
+        elif status.startswith("reading message"):
+            return
+        elif i == 1 or i == n or i % 10 == 0:
             console.print(f"  {i}/{n} messages read (last: {status})")
 
     counts = import_messages(p, df, cols, chosen, dayfirst, progress=progress, on_suggestion=on_suggestion)
