@@ -148,17 +148,22 @@ class Store:
         return self.conn.execute("SELECT 1 FROM transactions WHERE id=?", (txn_id,)).fetchone() is not None
 
     def similar_exists(self, txn: dict, other_origin: bool = True) -> bool:
-        """Is there a transaction on the same day, amount and direction (and the same
-        minute, when both have a time) that came from another email/SMS channel?"""
-        sql = ("SELECT txn_time FROM transactions WHERE txn_date=? AND ABS(amount-?)<0.005 AND direction=?"
+        """Is this the same transaction as one already stored from the other
+        email/SMS channel? Same day and amount, and either the same minute (the
+        direction is then ignored: one of the two may have been misread) or, when
+        a time is missing, the same direction."""
+        sql = ("SELECT txn_time, direction FROM transactions WHERE txn_date=? AND ABS(amount-?)<0.005"
                " AND origin IN ('email','sms')")
-        params: list = [txn["txn_date"], float(txn["amount"]), txn["direction"]]
+        params: list = [txn["txn_date"], float(txn["amount"])]
         if other_origin:
             sql += " AND origin<>?"
             params.append(txn["origin"])
         mine = (txn.get("txn_time") or "")[:5]
-        for (other,) in self.conn.execute(sql, params).fetchall():
-            if not mine or not other or other[:5] == mine:
+        for other_time, other_direction in self.conn.execute(sql, params).fetchall():
+            if mine and other_time:
+                if other_time[:5] == mine:
+                    return True
+            elif other_direction == txn["direction"]:
                 return True
         return False
 

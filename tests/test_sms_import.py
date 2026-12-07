@@ -71,3 +71,53 @@ def test_guessed_date_and_null_strings_from_the_llm_are_dropped(make_pipeline):
     assert r["transaction"]["txn_date"] == "2026-11-26"
     assert r["transaction"]["txn_time"].startswith("17:15")
     assert r["transaction"]["reference"] is None
+
+
+def test_wording_overrides_a_wrong_llm_direction(make_pipeline):
+    """The real model read 'sent from your A/C ... to K.AND' as income."""
+    from expense_agg.graph import direction_from_words
+    assert direction_from_words("PKR 202,000.00 sent from your A/C xxx1234 to K.AND on 30-Aug-2026 12:13") == "debit"
+    assert direction_from_words("PKR 5,000.00 has been received in your account xxx1234") == "credit"
+    assert direction_from_words("Rs.850 paid at CORNER CAFE. If you have received this in error call us") == "debit"
+    assert direction_from_words("Your balance is Rs 9,000") is None
+
+    wrong = extraction(amount=202000.0, currency="PKR", direction="credit", merchant="K.AND",
+                       mode="Account Credit", date="2026-08-30", time="12:13")
+    p = make_pipeline(FakeLLM(wrong, category="Transfers", confidence=0.95))
+    r = p.process_text("PKR 202,000.00 sent from your A/C xxx1234 to K.AND on 30-Aug-2026 12:13",
+                       sender="sms:8079", origin="sms", source_id="sms:k1")
+    assert r["transaction"]["direction"] == "debit"
+    assert r["transaction"]["mode"] != "Account Credit"
+
+
+def test_same_minute_from_the_other_channel_is_a_duplicate_even_if_misread(make_pipeline):
+    p = make_pipeline()
+    email = {"txn_date": "2026-08-30", "txn_time": "12:13:00", "amount": 202000.0, "direction": "debit",
+             "origin": "email"}
+    from expense_agg.models import Transaction
+    p.store.insert_transaction(Transaction.model_validate({**email, "merchant": "K.AND"}))
+    sms_misread = {**email, "direction": "credit", "origin": "sms"}
+    assert p.store.similar_exists(sms_misread)
+    assert not p.store.similar_exists({**sms_misread, "txn_time": "12:14:00"})         # another minute
+    assert p.store.similar_exists({**email, "origin": "sms", "txn_time": None})        # no time: same direction
+    assert not p.store.similar_exists({**sms_misread, "txn_time": None})               # no time, other direction
+
+
+def test_background_job_keeps_running_and_reports_progress():
+    import time
+    from expense_agg.jobs import JobManager
+
+    manager = JobManager()
+
+    def work(job):
+        for i in range(1, 4):
+            job.progress(i, 3, "stored")
+            time.sleep(0.01)
+        return {"stored": 3}
+
+    job = manager.start("sms_import", "test", work)
+    for _ in range(200):
+        if not job.running:
+            break
+        time.sleep(0.01)
+    assert job.state == "done" and job.counts == {"stored": 3} and job.done == 3

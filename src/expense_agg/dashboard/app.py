@@ -33,9 +33,67 @@ def reset_pipeline() -> None:
     get_pipeline.clear()
 
 
+@st.cache_resource
+def job_manager():
+    """Background jobs (SMS import, email fetch): shared by every page and session."""
+    from expense_agg.jobs import JobManager
+    return JobManager()
+
+
 P = get_pipeline()
 CFG = P.cfg
 CUR = CFG.currency
+JOBS = job_manager()
+
+
+def start_job(kind: str, title: str, work) -> None:
+    """Start `work(job, pipeline)` in the background with its own Pipeline (own DB connections)."""
+    def run(job):
+        pipeline = Pipeline()
+        try:
+            return work(job, pipeline)
+        finally:
+            pipeline.close()
+    try:
+        JOBS.start(kind, title, run)
+    except RuntimeError as exc:
+        st.warning(str(exc))
+        return
+    st.rerun()
+
+
+@st.fragment(run_every=2)
+def job_panel(kinds: tuple[str, ...]) -> None:
+    """Live progress of the current background job (refreshes itself every 2 s)."""
+    job = JOBS.job
+    if not job or job.kind not in kinds or (job.seen and not job.running):
+        return
+    with st.container(border=True):
+        if job.running:
+            st.markdown(f"**{job.title}** is running in the background. You can open other pages; "
+                        "come back here to see the progress.")
+            if job.total:
+                st.progress(job.done / job.total, text=f"{job.done} of {job.total} (last: {job.last_status})")
+            else:
+                st.progress(0.0, text="Starting...")
+        elif job.state == "failed":
+            st.error(f"**{job.title}** stopped: {job.error}. Everything read before the error is saved; "
+                     "run it again to continue.")
+        else:
+            took = int((job.finished_at - job.started_at).total_seconds()) if job.finished_at else 0
+            st.success(f"**{job.title}** finished in {took // 60} min {took % 60} s: {job.counts or 'nothing new'}")
+            if job.learned:
+                st.warning(f"The agent learned how to read messages from **{', '.join(job.learned)}**. Approve it "
+                           "in Settings -> Bank profiles, then run the import again: the remaining "
+                           f"{job.counts.get('stopped_for_profile', 0)} messages are then read instantly.")
+            if pending := len(P.pending_reviews()):
+                st.info(f"{pending} transaction(s) wait for your review on the Review page.")
+        if job.log:
+            with st.expander("Details"):
+                st.code("\n".join(job.log[-40:]), language=None)
+        if not job.running and st.button("Dismiss", key=f"dismiss_{job.kind}"):
+            job.seen = True
+            st.rerun()
 
 
 def money(x: float) -> str:
@@ -322,6 +380,7 @@ def import_page():
                                        template_frame)
 
     st.title("Import from a file")
+    job_panel(("sms_import",))
     st.download_button("Download a template CSV", template_frame().to_csv(index=False).encode("utf-8-sig"),
                        "expense_template.csv", "text/csv")
     up = st.file_uploader("CSV or Excel file: a bank statement, your own sheet, or an SMS export "
@@ -370,25 +429,23 @@ def sms_import(df: pd.DataFrame, cols: dict) -> None:
     chosen = set(picked.loc[picked["import"], "contact"])
     dayfirst = st.checkbox("Dates are day-first (26/11/2026)", value=True, key="sms_dayfirst")
     todo = int(picked.loc[picked["import"], "with_amount"].sum())
-    if st.button(f"Read {todo} messages", type="primary", disabled=not todo):
-        bar = st.progress(0.0, text="Reading messages...")
-        learned: list[str] = []
+    busy = bool(JOBS.job and JOBS.job.running)
+    if st.button(f"Read {todo} messages", type="primary", disabled=not todo or busy,
+                 help="Another job is running" if busy else None):
+        llm_ok, llm_msg = P.check_llm()
+        if not llm_ok:
+            st.error(f"{llm_msg} Start Ollama first (see `expense-agg doctor`): messages in a format "
+                     "without a bank profile need the LLM.")
+            return
 
-        def stop_for_profile(made: list[dict]) -> bool:
-            learned.extend(m["sender_key"] for m in made)
-            return False  # stop: the user approves the profile, then the rest runs on regex
+        def work(job, pipeline):
+            def stop_for_profile(made: list[dict]) -> bool:
+                job.learned.extend(m["sender_key"] for m in made)
+                return False  # stop: the user approves the profile, then the rest runs on regex
+            return import_messages(pipeline, df, cols, chosen, dayfirst, progress=job.progress,
+                                   on_suggestion=stop_for_profile)
 
-        counts = import_messages(
-            P, df, cols, chosen, dayfirst,
-            progress=lambda i, n, s: bar.progress(i / n, text=f"Read {i} of {n} (last: {s})"),
-            on_suggestion=stop_for_profile)
-        st.success(f"Done: {counts}")
-        if learned:
-            st.warning(f"The agent learned how to read messages from **{', '.join(learned)}**. Approve it in "
-                       "Settings → Bank profiles, then press the button above again: the remaining "
-                       f"{counts.get('stopped_for_profile', 0)} messages are then read instantly, without the LLM.")
-        if pending := len(P.pending_reviews()):
-            st.info(f"{pending} transaction(s) wait for your review on the Review page.")
+        start_job("sms_import", f"SMS import ({todo} messages)", work)
 
 
 # ===================================================================== Ask
@@ -465,26 +522,20 @@ def settings():
                 st.success(test_connection(cfg.email, password.replace(" ", "") or None))
             except Exception as exc:
                 st.error(f"Login failed: {exc}")
-        if c3.button("Fetch new emails now", disabled=not cfg.email.enabled):
-            with st.status("Fetching and processing...", expanded=True) as status:
-                try:
-                    counts = fetch_all(get_pipeline(), progress=st.write)
-                    status.update(label=f"Done: {counts or 'no new emails'}", state="complete")
-                except Exception as exc:
-                    status.update(label=f"Failed: {exc}", state="error")
+        busy = bool(JOBS.job and JOBS.job.running)
+        if c3.button("Fetch new emails now", disabled=not cfg.email.enabled or busy):
+            start_job("email_fetch", "Email fetch", lambda job, p: fetch_all(p, progress=job.write))
+        job_panel(("email_fetch", "email_reimport"))
         with st.expander("Re-import all bank emails"):
             st.caption("Use this after an app update improves how emails are read. It deletes the transactions "
                        "imported from email and reads every bank email again. Manual entries, imported files and "
                        "your category choices are kept.")
             sure = st.checkbox("I understand: email transactions are deleted and imported again")
-            if st.button("Re-import now", disabled=not (sure and cfg.email.enabled)):
-                with st.status("Re-importing...", expanded=True) as status:
-                    try:
-                        st.write(f"Deleted {get_pipeline().store.forget_email_imports()} email transactions.")
-                        counts = fetch_all(get_pipeline(), progress=st.write)
-                        status.update(label=f"Done: {counts or 'no emails'}", state="complete")
-                    except Exception as exc:
-                        status.update(label=f"Failed: {exc}", state="error")
+            if st.button("Re-import now", disabled=not (sure and cfg.email.enabled) or busy):
+                def reimport(job, p):
+                    job.write(f"Deleted {p.store.forget_email_imports()} email transactions.")
+                    return fetch_all(p, progress=job.write)
+                start_job("email_reimport", "Email re-import", reimport)
 
     with t_model:
         provider = st.radio("Provider", ["ollama", "openai_compatible"], horizontal=True,
@@ -595,5 +646,8 @@ with st.sidebar:
     n = len(P.pending_reviews())
     st.caption(f"Model: {CFG.llm.model} - {'email on' if CFG.email.enabled else 'email off'}"
                + (f" - **{n} to review**" if n else ""))
+    if JOBS.job and JOBS.job.running:
+        st.caption(f":material/sync: {JOBS.job.title}: {JOBS.job.done}/{JOBS.job.total or '?'}")
+    st.caption(f"Data: `{app_home()}`")
 
 st.navigation(list(PAGES.values())).run()
