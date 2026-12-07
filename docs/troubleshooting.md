@@ -13,6 +13,9 @@ expense-agg doctor --email
 | `ImportError: DLL load failed ... The filename or extension is too long` | The project or venv path is too long for Windows. Move the project to a short folder such as `C:\code`. |
 | Ollama server: FAIL | Start the Ollama app (tray icon). Check <http://localhost:11434> in a browser: it should say "Ollama is running". |
 | Model not downloaded | `ollama pull qwen2.5:3b` |
+| Model not downloaded, but you did download it | Ollama looks for models in the `OLLAMA_MODELS` folder when that variable is set. If you set it (e.g. to `D:\ollama\models`) after downloading, move the contents of `%USERPROFILE%\.ollama\models` there, or remove the variable, then restart Ollama. Check with `ollama list`. |
+| SMS import: every message ends as `llm_error` | Ollama is not running or has no model: run `expense-agg doctor`. Re-run the import afterwards; finished messages are skipped. |
+| An import or fetch seems to stop when I open another page | It runs in the background. The sidebar shows its progress; return to the Import page (or Settings -> Email) to see the result. |
 | LLM error mentioning "thinking" / "think" | Set `llm.disable_thinking: null` in config.yaml. |
 | LLM is very slow | First call loads the model (10–30 s). Use a 3B model, close heavy apps, keep `keep_alive: 5m` so it stays loaded between emails. Known banks need no LLM at all: add a bank profile. |
 | IMAP login failed | Use an **app password**, not your normal password; check 2-Step Verification is on; check the IMAP server. Outlook.com personal accounts may not allow app passwords (see user guide). |

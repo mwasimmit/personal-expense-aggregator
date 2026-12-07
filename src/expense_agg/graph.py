@@ -17,9 +17,8 @@ the whole flow can be read in :func:`build_graph`.
 
 from __future__ import annotations
 
-import re
-
 import operator
+import re
 from typing import Annotated, Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -38,6 +37,31 @@ DATE_IN_TEXT = re.compile(
     rf"\b\d{{4}}-\d{{1,2}}-\d{{1,2}}\b|\b\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}\b"
     rf"|\b\d{{1,2}}[-/ ]{MONTHS}\b|\b{MONTHS}[-/ ]\d{{1,2}}\b", re.IGNORECASE)
 TIME_IN_TEXT = re.compile(r"\b\d{1,2}:\d{2}\b")
+
+# Words that say which way the money moved. Used to check the LLM's direction:
+# "PKR 202,000 sent from your A/C to K.AND" is a payment, whatever the model says.
+DEBIT_WORDS = re.compile(r"\b(?:sent|paid|debited|deducted|withdrawn|withdrawal|spent|charged|purchase[d]?"
+                         r"|transferred to|payment of|used for)\b", re.IGNORECASE)
+CREDIT_WORDS = re.compile(r"\b(?:received|credited|deposited|refund(?:ed)?|reversed|reversal)\b", re.IGNORECASE)
+_AMOUNT_IN_TEXT = re.compile(r"(?:PKR|Rs\.?|USD|EUR|GBP|AED|SAR|INR)\s?\d[\d,]*(?:\.\d+)?", re.IGNORECASE)
+
+
+def direction_from_words(text: str) -> str | None:
+    """'debit' / 'credit' from the sentence holding the first amount (else the
+    whole text); the earliest direction word wins. None when there is none."""
+    m = _AMOUNT_IN_TEXT.search(text)
+    scopes = [text]
+    if m:
+        start = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start())) + 1
+        ends = [i for i in (text.find(". ", m.end()), text.find("\n", m.end())) if i != -1]
+        scopes.insert(0, text[start:min(ends) if ends else len(text)])
+    for scope in scopes:
+        d, c = DEBIT_WORDS.search(scope), CREDIT_WORDS.search(scope)
+        if d or c:
+            if d and (not c or d.start() < c.start()):
+                return "debit"
+            return "credit"
+    return None
 
 
 class PipelineState(TypedDict, total=False):
@@ -116,6 +140,13 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
             notes.append("no date in text -> date the message arrived")
         if fields.get("txn_time") and not TIME_IN_TEXT.search(text):
             fields["txn_time"] = None
+        # Direction: the wording beats the model ("sent from your A/C" is never income).
+        worded = direction_from_words(text)
+        if worded and fields.get("direction") != worded:
+            notes.append(f"direction {fields.get('direction')} contradicts the wording -> {worded}")
+            fields["direction"] = worded
+            if worded == "debit" and fields.get("mode") == "Account Credit":
+                fields["mode"] = None
         cur = (fields.get("currency") or "").upper()
         if not cur or cur not in text.upper():
             fields["currency"] = prof.currency if prof else cfg.currency

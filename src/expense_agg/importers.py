@@ -228,6 +228,8 @@ def import_messages(pipeline, df: pd.DataFrame, cols: dict[str, str], contacts: 
         if result.get("parse_method") == "llm":
             llm_reads += 1
             if on_suggestion and llm_reads % learn_every == 0 and pipeline.check_llm()[0]:
+                if progress:
+                    progress(i + 1, len(rows), "learning a bank profile for this sender (can take a few minutes)")
                 made = [m for m in pipeline.suggest_profiles(progress=lambda *_: None) if m["status"] == "pending"]
                 if made and not on_suggestion(made):
                     counts["stopped_for_profile"] = len(rows) - i - 1
