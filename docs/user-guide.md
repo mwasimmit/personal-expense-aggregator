@@ -216,8 +216,14 @@ schtasks /Create /TN "ExpenseAggFetch" /SC MINUTE /MO 30 /TR "\"C:\code\personal
 * **An SMS export** (columns like `DateTime`, `Contact`, `Content`, from any
   phone SMS-backup app): dashboard → **Import**, or `expense-agg import sms.csv`.
   No conversion needed. The app recognizes the file, lists the senders and ticks
-  the ones that look like banks (short codes or names, not phone numbers). Each
-  message that mentions an amount is read by the agent exactly like an email:
+  the ones that look like banks (short codes or names, not phone numbers).
+  A quick regex check first skips messages that are not transactions, so the
+  LLM's time goes only to the ones that matter. It skips messages with no
+  amount (PKR, Rs, Rs.), OTP/PIN codes, failed or declined payments,
+  promotions, due reminders, and anything without transaction wording such as
+  debited, credited, sent, received, paid, withdrawn or transferred. The page
+  shows how many it skipped for each reason before you start. Each remaining
+  message is read by the agent exactly like an email:
   regex for known formats, the local LLM for others. Messages without a date
   use the time they arrived. After 5 LLM reads from the same sender, the agent
   tries to learn a regex profile; approve it and the rest import instantly. A

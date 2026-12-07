@@ -233,21 +233,28 @@ def import_file(file: Path = typer.Argument(..., exists=True),
 
 
 def _import_sms(df, cols: dict, contacts: Optional[list[str]], dayfirst: bool) -> None:
-    from .importers import import_messages, message_senders
+    from .importers import SKIP_LABELS, import_messages, message_senders, skip_summary
 
     p = _pipeline()
     senders = message_senders(df, cols, p.cfg.currency)
-    table = Table("Contact", "Messages", "With an amount", "Import?")
+    table = Table("Contact", "Messages", "With an amount", "Look like transactions", "Import?")
     chosen = set(contacts) if contacts else set(senders.loc[senders["suggested"], "contact"])
     for r in senders.head(25).itertuples():
-        table.add_row(r.contact, str(r.messages), str(r.with_amount), "yes" if r.contact in chosen else "")
+        table.add_row(r.contact, str(r.messages), str(r.with_amount), str(r.to_read),
+                      "yes" if r.contact in chosen else "")
     console.print(f"SMS export detected: text={cols['text']!r}, sender={cols['sender']!r}, "
                   f"date={cols['datetime']!r}")
     console.print(table)
     if not chosen:
         console.print("[yellow]No bank-like sender found.[/] Pick one with --contact NAME (see the table).")
         raise typer.Exit(1)
-    if not typer.confirm(f"Read the messages with an amount from: {', '.join(sorted(chosen))}?", default=True):
+    summary = skip_summary(df, cols, chosen, p.cfg.currency)
+    to_read = summary.pop("to_read", 0)
+    if summary:
+        console.print("Skipped before the agent: " + ", ".join(f"{n} {SKIP_LABELS.get(k, k)}"
+                                                                for k, n in summary.items()))
+    if not typer.confirm(f"Read {to_read} transaction message(s) from: {', '.join(sorted(chosen))}?",
+                         default=True):
         raise typer.Exit(0)
     llm_ok, llm_msg = p.check_llm()
     if not llm_ok:
