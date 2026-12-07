@@ -15,6 +15,7 @@ expense-agg doctor --email
 | Model not downloaded | `ollama pull qwen2.5:3b` |
 | Model not downloaded, but you did download it | Ollama looks for models in the `OLLAMA_MODELS` folder when that variable is set. If you set it (e.g. to `D:\ollama\models`) after downloading, move the contents of `%USERPROFILE%\.ollama\models` there, or remove the variable, then restart Ollama. Check with `ollama list`. |
 | SMS import: every message ends as `llm_error` | Ollama is not running or has no model: run `expense-agg doctor`. Re-run the import afterwards; finished messages are skipped. |
+| SMS import: a real transaction is counted under `skipped_...` | The quick check before the agent (`skip_reason` in `importers.py`) did not recognise the wording. Add the bank's word to `_TXN_WORDS`, or loosen the `_NOISE` pattern that matched, and import again. |
 | An import or fetch seems to stop when I open another page | It runs in the background. The sidebar shows its progress; return to the Import page (or Settings -> Email) to see the result. |
 | LLM error mentioning "thinking" / "think" | Set `llm.disable_thinking: null` in config.yaml. |
 | LLM is very slow | First call loads the model (10–30 s). Use a 3B model, close heavy apps, keep `keep_alive: 5m` so it stays loaded between emails. Known banks need no LLM at all: add a bank profile. |

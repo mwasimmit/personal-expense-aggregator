@@ -152,6 +152,45 @@ def mentions_amount(text: str, currency: str = "PKR") -> bool:
     return bool(re.search(_AMOUNT.format(cur=re.escape(currency)), text or "", re.IGNORECASE))
 
 
+# Messages that mention an amount but are not transactions. Checked in this order;
+# the first match is the skip reason. Plain regex, so they cost no LLM time.
+_NOISE = [
+    # Needs the code itself: "Never share your PIN or OTP" footers on real transactions must pass.
+    ("otp", r"\b(otp|one[- ]time (password|pin|code)|verification code|security code|passcode|code|t?pin|mpin)\b"
+            r"[^\n]{0,80}?(\bis\b|:|-)\s*\d{4,8}\b"
+            r"|\b\d{4,8}\s+is\s+(your|the)\s+[^\n]{0,30}\b(otp|code|pin|password)\b"),
+    ("failed", r"\b(failed|declined|unsuccessful|not successful|could not be (processed|completed)"
+               r"|insufficient (funds|balance))\b"),
+    ("promo", r"\b(offers?|discounts?|promo(tion)?s?|avail|apply now|win|chance to|limited time|hurry"
+              r"|t\s?&\s?cs?|ts\s?&\s?cs|terms (and|&) conditions apply|pre-?approved|eligible for|upto)\b"
+              r"|\d+\s?% off|\bget\b.{0,25}\b(cashback|off|free)\b"),
+    ("reminder", r"\b(is|are|will be) due\b|\bdue (date|on|by)\b|\bminimum (amount|payment) due\b"
+                 r"|\bpay (now|by|before)\b"),
+]
+# One of these must appear: wording banks use for money that actually moved.
+_TXN_WORDS = (r"\b(debit(ed)?|credit(ed)?|sent|received|paid|payment|withdrawn|withdrawal|transfer(red)?"
+              r"|deposit(ed)?|deducted|purchased?|spent|charged|refund(ed)?|revers(ed|al)|txn|trx"
+              r"|transaction|cash ?out|cash ?in)\b")
+
+
+SKIP_LABELS = {"no_amount": "with no amount", "otp": "OTP/PIN codes", "failed": "failed or declined",
+               "promo": "promotions", "reminder": "due reminders", "not_transaction": "without transaction wording"}
+
+
+def skip_reason(text: str, currency: str = "PKR") -> str | None:
+    """Why this message need not reach the agent, or None if it looks like a transaction.
+
+    'no_amount', 'otp', 'failed', 'promo', 'reminder' or 'not_transaction'."""
+    if not mentions_amount(text, currency):
+        return "no_amount"
+    for reason, pattern in _NOISE:
+        if re.search(pattern, text, re.IGNORECASE):
+            return reason
+    if not re.search(_TXN_WORDS, text, re.IGNORECASE):
+        return "not_transaction"
+    return None
+
+
 def _clean(value) -> str:
     return "" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value).strip()
 
@@ -164,17 +203,32 @@ def looks_like_person(contact: str) -> bool:
 
 
 def message_senders(df: pd.DataFrame, cols: dict[str, str], currency: str = "PKR") -> pd.DataFrame:
-    """One row per contact: how many messages, how many mention an amount, and
-    whether it looks like a bank (suggested for import)."""
-    sender_col = cols.get("sender")
+    """One row per contact: how many messages, how many mention an amount, how many
+    look like transactions (the ones the agent will read), and whether it looks
+    like a bank (suggested for import)."""
     texts = df[cols["text"]].map(_clean)
-    contacts = df[sender_col].map(_clean) if sender_col else pd.Series(["(unknown)"] * len(df), index=df.index)
-    has_amount = texts.map(lambda t: mentions_amount(t, currency))
-    out = (pd.DataFrame({"contact": contacts, "with_amount": has_amount})
-           .groupby("contact").agg(messages=("with_amount", "size"), with_amount=("with_amount", "sum"))
-           .reset_index().sort_values("with_amount", ascending=False))
-    out["suggested"] = (out["with_amount"] >= 1) & ~out["contact"].map(looks_like_person)
+    reasons = texts.map(lambda t: skip_reason(t, currency))
+    out = (pd.DataFrame({"contact": _contacts(df, cols), "with_amount": reasons != "no_amount",
+                         "to_read": reasons.isna()})
+           .groupby("contact").agg(messages=("to_read", "size"), with_amount=("with_amount", "sum"),
+                                   to_read=("to_read", "sum"))
+           .reset_index().sort_values(["to_read", "with_amount"], ascending=False))
+    out["suggested"] = (out["to_read"] >= 1) & ~out["contact"].map(looks_like_person)
     return out
+
+
+def _contacts(df: pd.DataFrame, cols: dict[str, str]) -> pd.Series:
+    sender_col = cols.get("sender")
+    return df[sender_col].map(_clean) if sender_col else pd.Series(["(unknown)"] * len(df), index=df.index)
+
+
+def skip_summary(df: pd.DataFrame, cols: dict[str, str], contacts: set[str] | None = None,
+                 currency: str = "PKR") -> dict[str, int]:
+    """Before importing: {'to_read': n, 'no_amount': n, 'otp': n, ...} for the chosen senders."""
+    picked = df if contacts is None else df[_contacts(df, cols).isin(contacts)]
+    reasons = picked[cols["text"]].map(_clean).map(lambda t: skip_reason(t, currency))
+    counts = reasons.fillna("to_read").value_counts()
+    return {k: int(v) for k, v in counts.items()}
 
 
 def _received(value, dayfirst: bool) -> str | None:
@@ -194,7 +248,9 @@ def import_messages(pipeline, df: pd.DataFrame, cols: dict[str, str], contacts: 
                     ) -> dict[str, int]:
     """Run each SMS through the agent. Returns status counts.
 
-    * Only messages from `contacts` (all when None) that mention an amount are read.
+    * Only messages from `contacts` (all when None) that pass `skip_reason` are read:
+      they mention an amount, use transaction wording, and are not OTPs, failed
+      payments, promotions or due reminders. Skips are counted as 'skipped_<reason>'.
     * Re-importing the same file is safe: each message has a stable id.
     * Every `learn_every` LLM reads, the agent tries to learn a regex profile for
       that sender. When one passes its tests, `on_suggestion(suggestions)` is
@@ -210,8 +266,8 @@ def import_messages(pipeline, df: pd.DataFrame, cols: dict[str, str], contacts: 
         contact = _clean(row[cols["sender"]]) if cols.get("sender") else "(unknown)"
         if contacts is not None and contact not in contacts:
             continue
-        if not mentions_amount(text, currency):
-            counts["skipped_no_amount"] = counts.get("skipped_no_amount", 0) + 1
+        if reason := skip_reason(text, currency):
+            counts[f"skipped_{reason}"] = counts.get(f"skipped_{reason}", 0) + 1
             continue
         rows.append((text, contact, row[cols["datetime"]] if cols.get("datetime") else None))
 

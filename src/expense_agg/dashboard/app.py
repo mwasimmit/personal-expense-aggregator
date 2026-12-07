@@ -414,21 +414,26 @@ def import_page():
 
 def sms_import(df: pd.DataFrame, cols: dict) -> None:
     """SMS export: no amount columns, so each message is read by the agent like an email."""
-    from expense_agg.importers import import_messages, message_senders
+    from expense_agg.importers import SKIP_LABELS, import_messages, message_senders, skip_summary
 
     st.info(f"SMS export detected ({len(df)} messages). Each message is read by the agent, like an email: "
-            "known formats by regex, others by the local LLM (about 15 s each). Only messages that mention "
-            "an amount are read, so personal chats are skipped.")
+            "known formats by regex, others by the local LLM (about 15 s each). A quick check first skips "
+            "messages with no amount, OTP/PIN codes, failed payments, promotions and due reminders.")
     senders = message_senders(df, cols, CFG.currency)
     st.caption("Tick the senders to import. Banks use short codes or names; phone numbers are usually people.")
     picked = st.data_editor(
         senders.rename(columns={"suggested": "import"}), hide_index=True, width="stretch", key="sms_senders",
-        disabled=["contact", "messages", "with_amount"],
+        disabled=["contact", "messages", "with_amount", "to_read"],
         column_config={"contact": "Sender", "messages": "Messages", "with_amount": "With an amount",
+                       "to_read": "Look like transactions",
                        "import": st.column_config.CheckboxColumn("Import?")})
     chosen = set(picked.loc[picked["import"], "contact"])
     dayfirst = st.checkbox("Dates are day-first (26/11/2026)", value=True, key="sms_dayfirst")
-    todo = int(picked.loc[picked["import"], "with_amount"].sum())
+    summary = skip_summary(df, cols, chosen, CFG.currency)
+    todo = summary.pop("to_read", 0)
+    if summary:
+        st.caption("Skipped before the agent: " + ", ".join(f"{n} {SKIP_LABELS.get(k, k)}"
+                                                           for k, n in summary.items()))
     busy = bool(JOBS.job and JOBS.job.running)
     if st.button(f"Read {todo} messages", type="primary", disabled=not todo or busy,
                  help="Another job is running" if busy else None):

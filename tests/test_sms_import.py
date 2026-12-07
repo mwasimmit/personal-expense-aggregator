@@ -121,3 +121,46 @@ def test_background_job_keeps_running_and_reports_progress():
             break
         time.sleep(0.01)
     assert job.state == "done" and job.counts == {"stored": 3} and job.done == 3
+
+
+# Masked examples of what a bank sends besides transactions.
+NOISE = {
+    "otp": "Your OTP for online purchase of PKR 5,000.00 at DARAZ is 482913. Do not share it.",
+    "failed": "Your transaction of PKR 2,000.00 at FOODPANDA has been declined due to insufficient funds.",
+    "promo": "Get 20% off up to Rs.1,500 on dining with your Meezan card. T&Cs apply.",
+    "reminder": "Your credit card bill of PKR 12,300 is due on 05-Dec-2026.",
+    "not_transaction": "Your daily ATM limit is now PKR 100,000.",
+    "no_amount": "Your new card has been dispatched.",
+}
+REAL = [
+    "PKR 1,650.00 debited from A/C xx0923 at LEOPARDS ABPARA on 26-Nov-2026 17:15.",
+    "PKR 10,560.00 sent from your account xx0923 to Z.ZAID on 29-Nov-2026 23:04.",
+    "PKR 85,000.00 received in your account xx0923 from ACME PVT LTD.",
+    "Rs.5,000 withdrawn from ATM BLUE AREA. Never share your PIN or OTP with anyone.",
+    "PKR 50.00 cashback credited to your account xx0923.",
+    "Txn of PKR 2,000 reversed to your account xx0923.",
+]
+
+
+def test_noise_is_skipped_before_the_agent_and_real_transactions_are_kept():
+    from expense_agg.importers import skip_reason
+    for reason, text in NOISE.items():
+        assert skip_reason(text) == reason, text
+    for text in REAL:
+        assert skip_reason(text) is None, text
+    for name in ["meezan_credit_salary.txt", "meezan_debit_atm.txt", "meezan_debit_card.txt",
+                 "meezan_debit_sent_from.txt", "meezan_debit_sent_to.txt", "meezan_debit_topup.txt"]:
+        assert skip_reason(fixture_text(name)) is None, name
+
+
+def test_import_counts_each_skip_reason_and_never_calls_the_llm_for_noise(make_pipeline):
+    from expense_agg.importers import skip_summary
+    df = pd.DataFrame([{"DateTime": "2026-11-27 09:00", "Contact": "MEEZAN", "Content": t} for t in NOISE.values()]
+                      + [{"DateTime": "2026-11-26 17:15", "Contact": "MEEZAN", "Content": SMS.iloc[0]["Content"]}])
+    cols = detect_message_columns(list(df.columns))
+    assert skip_summary(df, cols, {"MEEZAN"}) == {"to_read": 1, **{k: 1 for k in NOISE}}
+    senders = message_senders(df, cols).set_index("contact")
+    assert senders.loc["MEEZAN", "to_read"] == 1 and senders.loc["MEEZAN", "with_amount"] == 6
+    llm = FakeLLM(read_sms, category="Shopping", confidence=0.95)
+    counts = import_messages(make_pipeline(llm), df, cols, {"MEEZAN"})
+    assert counts == {"stored": 1, **{f"skipped_{k}": 1 for k in NOISE}}
