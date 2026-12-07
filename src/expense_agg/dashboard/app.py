@@ -62,6 +62,23 @@ def start_job(kind: str, title: str, work) -> None:
     st.rerun()
 
 
+def describe_counts(counts: dict[str, int]) -> str:
+    """{'stored': 5, 'skipped_otp': 1} -> '5 stored, 1 skipped (OTP/PIN codes)'."""
+    from expense_agg.importers import SKIP_LABELS
+
+    names = {"stored": "stored", "pending_review": "sent to Review", "duplicate": "duplicates (already stored)",
+             "already_processed": "already imported", "not_transaction": "not transactions",
+             "stopped_for_profile": "left for after you approve the profile",
+             "llm_error": "failed (LLM not reachable)", "invalid": "unreadable", "discarded": "discarded"}
+    parts = []
+    for key, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+        if key.startswith("skipped_"):
+            parts.append(f"{n} skipped ({SKIP_LABELS.get(key[8:], key[8:])})")
+        else:
+            parts.append(f"{n} {names.get(key, key.replace('_', ' '))}")
+    return ", ".join(parts) or "nothing new"
+
+
 @st.fragment(run_every=2)
 def job_panel(kinds: tuple[str, ...]) -> None:
     """Live progress of the current background job (refreshes itself every 2 s)."""
@@ -72,16 +89,23 @@ def job_panel(kinds: tuple[str, ...]) -> None:
         if job.running:
             st.markdown(f"**{job.title}** is running in the background. You can open other pages; "
                         "come back here to see the progress.")
+            took = int((datetime.now() - job.started_at).total_seconds())
             if job.total:
-                st.progress(job.done / job.total, text=f"{job.done} of {job.total} (last: {job.last_status})")
+                text = f"{job.done} of {job.total} done - {took // 60} min {took % 60} s so far"
+                if job.done:
+                    left = int(took / job.done * (job.total - job.done))
+                    text += f", about {left // 60} min left"
+                st.progress(job.done / job.total, text=f"{text} ({job.last_status})")
+                if not job.done:
+                    st.caption("The first message can take a minute while the local model loads.")
             else:
-                st.progress(0.0, text="Starting...")
+                st.progress(0.0, text=f"Starting... ({took} s)")
         elif job.state == "failed":
             st.error(f"**{job.title}** stopped: {job.error}. Everything read before the error is saved; "
                      "run it again to continue.")
         else:
             took = int((job.finished_at - job.started_at).total_seconds()) if job.finished_at else 0
-            st.success(f"**{job.title}** finished in {took // 60} min {took % 60} s: {job.counts or 'nothing new'}")
+            st.success(f"**{job.title}** finished in {took // 60} min {took % 60} s: {describe_counts(job.counts)}")
             if job.learned:
                 st.warning(f"The agent learned how to read messages from **{', '.join(job.learned)}**. Approve it "
                            "in Settings -> Bank profiles, then run the import again: the remaining "
@@ -380,17 +404,18 @@ def import_page():
                                        template_frame)
 
     st.title("Import from a file")
-    job_panel(("sms_import",))
     st.download_button("Download a template CSV", template_frame().to_csv(index=False).encode("utf-8-sig"),
                        "expense_template.csv", "text/csv")
     up = st.file_uploader("CSV or Excel file: a bank statement, your own sheet, or an SMS export "
                           "(DateTime, Contact, Content)", type=["csv", "xlsx", "xls"])
     if not up:
+        job_panel(("sms_import",))
         return
     df = pd.read_excel(up) if up.name.lower().endswith(("xlsx", "xls")) else pd.read_csv(up)
     if msg_cols := detect_message_columns(list(df.columns)):
-        sms_import(df, msg_cols)
+        sms_import(df, msg_cols)   # shows the progress right under its button
         return
+    job_panel(("sms_import",))
     st.dataframe(df.head(10), width="stretch")
     st.subheader("Match the columns")
     guessed = guess_mapping(list(df.columns))
@@ -437,7 +462,8 @@ def sms_import(df: pd.DataFrame, cols: dict) -> None:
     busy = bool(JOBS.job and JOBS.job.running)
     if st.button(f"Read {todo} messages", type="primary", disabled=not todo or busy,
                  help="Another job is running" if busy else None):
-        llm_ok, llm_msg = P.check_llm()
+        with st.spinner("Checking the local LLM..."):
+            llm_ok, llm_msg = P.check_llm()
         if not llm_ok:
             st.error(f"{llm_msg} Start Ollama first (see `expense-agg doctor`): messages in a format "
                      "without a bank profile need the LLM.")
@@ -451,6 +477,7 @@ def sms_import(df: pd.DataFrame, cols: dict) -> None:
                                    on_suggestion=stop_for_profile)
 
         start_job("sms_import", f"SMS import ({todo} messages)", work)
+    job_panel(("sms_import",))
 
 
 # ===================================================================== Ask
@@ -647,12 +674,24 @@ PAGES = {
     "settings": st.Page(settings, title="Settings", icon=":material/settings:"),
 }
 
+@st.fragment(run_every=3)
+def sidebar_job() -> None:
+    """The running job's progress, on every page (refreshes itself)."""
+    job = JOBS.job
+    if job and job.running:
+        st.caption(f":material/sync: {job.title}: {job.done}/{job.total or '?'}")
+    elif job and st.session_state.get("job_seen_running") == id(job):
+        st.session_state.pop("job_seen_running")
+        st.rerun()   # it just finished: refresh the page (new rows, buttons enabled again)
+    if job and job.running:
+        st.session_state["job_seen_running"] = id(job)
+
+
 with st.sidebar:
     n = len(P.pending_reviews())
     st.caption(f"Model: {CFG.llm.model} - {'email on' if CFG.email.enabled else 'email off'}"
                + (f" - **{n} to review**" if n else ""))
-    if JOBS.job and JOBS.job.running:
-        st.caption(f":material/sync: {JOBS.job.title}: {JOBS.job.done}/{JOBS.job.total or '?'}")
+    sidebar_job()
     st.caption(f"Data: `{app_home()}`")
 
 st.navigation(list(PAGES.values())).run()

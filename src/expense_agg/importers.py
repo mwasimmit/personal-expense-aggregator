@@ -170,7 +170,7 @@ _NOISE = [
 # One of these must appear: wording banks use for money that actually moved.
 _TXN_WORDS = (r"\b(debit(ed)?|credit(ed)?|sent|received|paid|payment|withdrawn|withdrawal|transfer(red)?"
               r"|deposit(ed)?|deducted|purchased?|spent|charged|refund(ed)?|revers(ed|al)|txn|trx"
-              r"|transaction|cash ?out|cash ?in)\b")
+              r"|transaction|cash ?out|cash ?in|cheque|clearing)\b")
 
 
 SKIP_LABELS = {"no_amount": "with no amount", "otp": "OTP/PIN codes", "failed": "failed or declined",
@@ -273,6 +273,8 @@ def import_messages(pipeline, df: pd.DataFrame, cols: dict[str, str], contacts: 
 
     llm_reads = 0
     for i, (text, contact, when) in enumerate(rows):
+        if progress:  # before the read too: the first LLM read can take a minute while the model loads
+            progress(i, len(rows), f"reading message {i + 1}")
         received = _received(when, dayfirst)
         key = hashlib.sha256(f"{received}|{contact}|{text}".encode("utf-8")).hexdigest()[:16]
         result = pipeline.process_text(text, sender=f"sms:{contact.lower()}", source_id=f"sms:{key}",
