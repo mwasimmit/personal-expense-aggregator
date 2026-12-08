@@ -19,6 +19,32 @@ from pydantic import BaseModel, Field
 from .config import user_profiles_dir
 from .models import strip_long_numbers
 
+# Words that say which way the money moved. Used to check the LLM's direction:
+# "PKR 202,000 sent from your A/C to H.OWNER" is a payment, whatever the model says.
+DEBIT_WORDS = re.compile(r"\b(?:sent|paid|debited|deducted|withdrawn|withdrawal|spent|charged|purchase[d]?"
+                         r"|transferred to|payment of|used for)\b", re.IGNORECASE)
+CREDIT_WORDS = re.compile(r"\b(?:received|credited|deposited|refund(?:ed)?|reversed|reversal)\b", re.IGNORECASE)
+_AMOUNT_IN_TEXT = re.compile(r"(?:PKR|Rs\.?|USD|EUR|GBP|AED|SAR|INR)\s?\d[\d,]*(?:\.\d+)?", re.IGNORECASE)
+
+
+def direction_from_words(text: str) -> str | None:
+    """'debit' / 'credit' from the sentence holding the first amount (else the
+    whole text); the earliest direction word wins. None when there is none."""
+    m = _AMOUNT_IN_TEXT.search(text)
+    scopes = [text]
+    if m:
+        start = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start())) + 1
+        ends = [i for i in (text.find(". ", m.end()), text.find("\n", m.end())) if i != -1]
+        scopes.insert(0, text[start:min(ends) if ends else len(text)])
+    for scope in scopes:
+        d, c = DEBIT_WORDS.search(scope), CREDIT_WORDS.search(scope)
+        if d or c:
+            if d and (not c or d.start() < c.start()):
+                return "debit"
+            return "credit"
+    return None
+
+
 KEY_VALUE_LINE = re.compile(r"^\s*(?P<key>[A-Za-z][A-Za-z #/.()-]{1,40}?)\s*:\s*(?P<value>.*?)\s*$", re.MULTILINE)
 
 
@@ -87,7 +113,9 @@ class BankProfile(BaseModel):
         line_start = text.rfind("\n", 0, amount_m.start()) + 1
         line_end = text.find("\n", amount_m.end())
         sentence = text[line_start:line_end if line_end != -1 else len(text)]
-        direction = self._direction(sentence) or self._direction(text)
+        # A profile's own words first; then the generic wording, so a learned profile
+        # that never saw "sent to ... from your AC" still reads it as a payment.
+        direction = self._direction(sentence) or self._direction(text) or direction_from_words(text)
         if not direction:
             raise ParseError("could not tell debit from credit")
 
@@ -154,7 +182,7 @@ class BankProfile(BaseModel):
         pairs: dict[str, str] = {}
         for m in KEY_VALUE_LINE.finditer(text):
             key = m.group("key").strip().lower()
-            value = m.group("value").strip().lstrip(":").strip()  # "Title: : Z.ZAID"
+            value = m.group("value").strip().lstrip(":").strip()  # "Title: : Z.KHAN"
             if re.fullmatch(r"[\W_]*", value):  # "Narration : ." means empty
                 continue
             pairs.setdefault(key, value)

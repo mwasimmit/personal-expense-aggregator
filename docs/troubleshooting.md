@@ -15,6 +15,7 @@ expense-agg doctor --email
 | Model not downloaded | `ollama pull qwen2.5:3b` |
 | Model not downloaded, but you did download it | Ollama looks for models in the `OLLAMA_MODELS` folder when that variable is set. If you set it (e.g. to `D:\ollama\models`) after downloading, move the contents of `%USERPROFILE%\.ollama\models` there, or remove the variable, then restart Ollama. Check with `ollama list`. |
 | SMS import: every message ends as `llm_error` | Ollama is not running or has no model: run `expense-agg doctor`. Re-run the import afterwards; finished messages are skipped. |
+| The same transaction shows twice, once from email and once from SMS | Settings -> Data -> *Duplicates between email and SMS* lists SMS rows that repeat an email one (same day, amount and minute) and removes them; the email copy is kept. In the terminal: `expense-agg dedupe`. Imports since the fix skip these automatically; this cleans up older ones. |
 | SMS import: a real transaction is counted under `skipped_...` | The quick check before the agent (`skip_reason` in `importers.py`) did not recognise the wording. Add the bank's word to `_TXN_WORDS`, or loosen the `_NOISE` pattern that matched, and import again. |
 | An import or fetch seems to stop when I open another page | It runs in the background. The sidebar shows its progress; return to the Import page (or Settings -> Email) to see the result. |
 | LLM error mentioning "thinking" / "think" | Set `llm.disable_thinking: null` in config.yaml. |
@@ -28,6 +29,7 @@ expense-agg doctor --email
 | No profile suggestion for my bank | It needs 3 LLM-read emails from the same sender domain. Check with `expense-agg profile suggest`. If the drafted profile failed its tests, it tries again after 3 more emails, or use `profile draft`. |
 | Emails processed but "invalid" | Look at Settings → Data (processing log) for the error. Save the email text to a file and run `expense-agg parse email.txt` to see each step. |
 | Wrong category | Change it in Transactions or Review: it is remembered. Or add a keyword in Settings → Categories. |
+| Spending on the Overview chart is lower than the sum of my debits | Debits filed as *Transfers* are not counted as spending. List your own accounts in Settings -> Categories -> **Your own accounts** (or `expense-agg own-accounts`) and re-file: then only money moved between your own accounts is left out. |
 | A transaction is stuck in Review | Answer it on the Review page or with `expense-agg review` (Discard removes it). |
 | Dashboard shows old code after an update | Stop Streamlit (Ctrl+C) and start `expense-agg dashboard` again. |
 | Start completely fresh | Delete the data folder shown by `doctor` (this deletes all transactions). |

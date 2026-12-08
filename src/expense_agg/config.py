@@ -73,6 +73,11 @@ class AppConfig(BaseModel):
     currency: str = "PKR"
     # Transactions whose category confidence is below this go to the review queue.
     review_threshold: float = 0.7
+    # Names (or account fragments) of YOUR OWN accounts and wallets, e.g.
+    # "M.ALI". Money sent to or received from them is a transfer, not
+    # spending or income. When this list is set, other IBFT/RAAST payments to
+    # people count as spending.
+    own_accounts: list[str] = Field(default_factory=list)
     llm: LLMConfig = Field(default_factory=LLMConfig)
     email: EmailConfig = Field(default_factory=EmailConfig)
 

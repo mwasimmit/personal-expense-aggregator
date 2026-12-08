@@ -286,6 +286,52 @@ def _import_sms(df, cols: dict, contacts: Optional[list[str]], dayfirst: bool) -
 
 
 @app.command()
+def dedupe(yes: bool = typer.Option(False, "--yes", "-y", help="Remove without asking.")):
+    """Find SMS transactions that repeat one stored from email, and remove the SMS copies."""
+    from .db import Store
+
+    store = Store()
+    dups = store.cross_channel_duplicates()
+    if not dups:
+        console.print("[green]No duplicates[/] between email and SMS.")
+        return
+    table = Table("Date", "Time", "Amount", "SMS read as", "SMS merchant", "Email says", "Email merchant")
+    for d in dups:
+        table.add_row(d["txn_date"], d["txn_time"] or "", f"{d['amount']:,.2f}", d["direction"],
+                      d["merchant"] or "", d["email_direction"], d["email_merchant"] or "")
+    console.print(table)
+    if yes or typer.confirm(f"Remove these {len(dups)} SMS copies (the email ones are kept)?", default=False):
+        console.print(f"Removed {store.delete_transactions([d['id'] for d in dups])} SMS transaction(s).")
+
+
+@app.command("own-accounts")
+def own_accounts(names: Optional[list[str]] = typer.Argument(None, help="Replace the list with these names."),
+                 yes: bool = typer.Option(False, "--yes", "-y", help="Re-file stored transactions without asking.")):
+    """Show or set the names of your own accounts. Transfers between them are not spending."""
+    from .categorize import recheck_transfers
+    from .db import Store
+
+    cfg = load_config()
+    if names:
+        cfg.own_accounts = [n.strip() for n in names if n.strip()]
+        save_config(cfg)
+    console.print("Your own accounts: " + (", ".join(cfg.own_accounts) or "[dim](none - every transfer is "
+                                                                         "left out of spending)[/]"))
+    store = Store()
+    changes = recheck_transfers(store, cfg.own_accounts)
+    if not changes:
+        console.print("[green]Stored transactions already follow this list.[/]")
+        return
+    table = Table("Date", "Type", "Amount", "Merchant", "Now", "Will be", "Why")
+    for c in changes:
+        table.add_row(c["date"].strftime("%Y-%m-%d"), c["direction"], f"{c['amount']:,.2f}", c["merchant"] or "",
+                      c["from"] or "", c["to"], c["why"])
+    console.print(table)
+    if yes or typer.confirm(f"Re-file these {len(changes)} transaction(s)?", default=False):
+        console.print(f"Re-filed {len(recheck_transfers(store, cfg.own_accounts, apply=True))} transaction(s).")
+
+
+@app.command()
 def export(path: Path = typer.Argument(Path("expenses.xlsx")),
            month: Optional[str] = typer.Option(None, help="Month for monthly sheets, YYYY-MM.")):
     """Export to Excel (.xlsx, several report sheets) or CSV (.csv)."""

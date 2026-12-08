@@ -74,17 +74,17 @@ def test_guessed_date_and_null_strings_from_the_llm_are_dropped(make_pipeline):
 
 
 def test_wording_overrides_a_wrong_llm_direction(make_pipeline):
-    """The real model read 'sent from your A/C ... to K.AND' as income."""
-    from expense_agg.graph import direction_from_words
-    assert direction_from_words("PKR 202,000.00 sent from your A/C xxx1234 to K.AND on 30-Aug-2026 12:13") == "debit"
+    """The real model read 'sent from your A/C ... to H.OWNER' as income."""
+    from expense_agg.profiles import direction_from_words
+    assert direction_from_words("PKR 202,000.00 sent from your A/C xxx1234 to H.OWNER on 30-Aug-2026 12:13") == "debit"
     assert direction_from_words("PKR 5,000.00 has been received in your account xxx1234") == "credit"
     assert direction_from_words("Rs.850 paid at CORNER CAFE. If you have received this in error call us") == "debit"
     assert direction_from_words("Your balance is Rs 9,000") is None
 
-    wrong = extraction(amount=202000.0, currency="PKR", direction="credit", merchant="K.AND",
+    wrong = extraction(amount=202000.0, currency="PKR", direction="credit", merchant="H.OWNER",
                        mode="Account Credit", date="2026-08-30", time="12:13")
     p = make_pipeline(FakeLLM(wrong, category="Transfers", confidence=0.95))
-    r = p.process_text("PKR 202,000.00 sent from your A/C xxx1234 to K.AND on 30-Aug-2026 12:13",
+    r = p.process_text("PKR 202,000.00 sent from your A/C xxx1234 to H.OWNER on 30-Aug-2026 12:13",
                        sender="sms:8079", origin="sms", source_id="sms:k1")
     assert r["transaction"]["direction"] == "debit"
     assert r["transaction"]["mode"] != "Account Credit"
@@ -95,7 +95,7 @@ def test_same_minute_from_the_other_channel_is_a_duplicate_even_if_misread(make_
     email = {"txn_date": "2026-08-30", "txn_time": "12:13:00", "amount": 202000.0, "direction": "debit",
              "origin": "email"}
     from expense_agg.models import Transaction
-    p.store.insert_transaction(Transaction.model_validate({**email, "merchant": "K.AND"}))
+    p.store.insert_transaction(Transaction.model_validate({**email, "merchant": "H.OWNER"}))
     sms_misread = {**email, "direction": "credit", "origin": "sms"}
     assert p.store.similar_exists(sms_misread)
     assert not p.store.similar_exists({**sms_misread, "txn_time": "12:14:00"})         # another minute
@@ -133,13 +133,13 @@ NOISE = {
     "no_amount": "Your new card has been dispatched.",
 }
 REAL = [
-    "PKR 1,650.00 debited from A/C xx0923 at LEOPARDS ABPARA on 26-Nov-2026 17:15.",
-    "PKR 10,560.00 sent from your account xx0923 to Z.ZAID on 29-Nov-2026 23:04.",
-    "PKR 85,000.00 received in your account xx0923 from ACME PVT LTD.",
+    "PKR 1,650.00 debited from A/C xx1234 at LEOPARDS ABPARA on 26-Nov-2026 17:15.",
+    "PKR 10,560.00 sent from your account xx1234 to Z.KHAN on 29-Nov-2026 23:04.",
+    "PKR 85,000.00 received in your account xx1234 from ACME PVT LTD.",
     "Rs.5,000 withdrawn from ATM BLUE AREA. Never share your PIN or OTP with anyone.",
-    "PKR 50.00 cashback credited to your account xx0923.",
-    "Txn of PKR 2,000 reversed to your account xx0923.",
-    "PKR 25,000.00 INWARD CLEARING VIA CHEQUE NO: 10000001 at G11 MARKAZ BR against A/C xxxxxx0923.",
+    "PKR 50.00 cashback credited to your account xx1234.",
+    "Txn of PKR 2,000 reversed to your account xx1234.",
+    "PKR 25,000.00 INWARD CLEARING VIA CHEQUE NO: 10000001 at G11 MARKAZ BR against A/C xxxxxx1234.",
 ]
 
 
@@ -165,3 +165,37 @@ def test_import_counts_each_skip_reason_and_never_calls_the_llm_for_noise(make_p
     llm = FakeLLM(read_sms, category="Shopping", confidence=0.95)
     counts = import_messages(make_pipeline(llm), df, cols, {"MEEZAN"})
     assert counts == {"stored": 1, **{f"skipped_{k}": 1 for k in NOISE}}
+
+
+def test_old_sms_copies_of_email_transactions_are_found_and_removed(make_pipeline):
+    """Rows stored before the duplicate check knew about misread directions."""
+    from expense_agg.models import Transaction
+    p = make_pipeline(FakeLLM(read_sms))
+    base = {"txn_date": "2026-08-30", "txn_time": "12:13:00", "amount": 202000.0, "currency": "PKR",
+            "direction": "debit", "mode": "Funds Transfer", "origin": "email", "merchant": "H.OWNER"}
+    rows = [
+        base,
+        {**base, "origin": "sms", "direction": "credit", "merchant": "H.OWNER PK00TEST"},   # misread copy
+        {**base, "origin": "sms", "txn_time": "18:00:00", "merchant": "OTHER"},            # another payment
+        {**base, "txn_date": "2026-08-18", "txn_time": None, "amount": 50000.0},           # email, no time
+        {**base, "txn_date": "2026-08-18", "txn_time": "09:22:00", "amount": 50000.0, "origin": "sms"},
+    ]
+    for r in rows:
+        p.store.insert_transaction(Transaction.model_validate(r))
+    dups = p.store.cross_channel_duplicates()
+    assert [(d["txn_date"], d["direction"], d["email_direction"]) for d in dups] == [
+        ("2026-08-18", "debit", "debit"), ("2026-08-30", "credit", "debit")]
+    assert p.store.delete_transactions([d["id"] for d in dups]) == 2
+    df = p.store.transactions_df()
+    assert sorted(df["origin"]) == ["email", "email", "sms"] and p.store.cross_channel_duplicates() == []
+
+
+def test_a_learned_profile_falls_back_to_common_wording_for_direction():
+    from expense_agg.profiles import BankProfile
+    prof = BankProfile.model_validate({
+        "id": "sms_test", "name": "Test SMS",
+        "amount_regex": r"PKR\s?(?P<amount>[\d,]+\.\d{2})", "date_regex": r"\d{2}-[A-Z][a-z]{2}-\d{4}",
+        "direction_words": {"debit": ["debited"], "credit": ["credited"]}})
+    sms = ("PKR 202,000.00 sent to H.OWNER PK00TEST0000 as RAAST payment from your AC# xxx1234 "
+           "on 30-Aug-2026 at 12:13 TID:688861.")
+    assert prof.parse(sms)["direction"] == "debit"
