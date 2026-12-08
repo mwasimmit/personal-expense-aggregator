@@ -599,7 +599,7 @@ def settings():
 
     with t_cat:
         st.caption("Keywords are matched as whole words in the merchant, mode and description - no LLM needed. "
-                   "kind: expense (money out), income (money in), transfer (either; excluded from totals).")
+                   "kind: expense (money out), income (money in), transfer (moving your own money; excluded from totals).")
         cats = pd.DataFrame(P.store.list_categories())
         cats["keywords"] = cats["keywords"].apply(", ".join)
         edited = st.data_editor(
@@ -624,6 +624,7 @@ def settings():
                 P.store.delete_category(old)
             st.success("Categories saved.")
             st.rerun()
+        own_accounts_section(cfg)
 
     with t_prof:
         from expense_agg.profiles import ParseError, find_profile
@@ -660,8 +661,77 @@ def settings():
     with t_data:
         st.write(f"Your data folder: `{app_home()}`")
         st.caption("Back it up by copying this folder. Delete it to start over.")
+        duplicates_section()
         st.subheader("Recently processed emails")
         st.dataframe(P.store.processing_log(), hide_index=True, width="stretch")
+
+
+def own_accounts_section(cfg) -> None:
+    """Names of the user's own accounts: transfers between them are not spending."""
+    from expense_agg.categorize import recheck_transfers
+
+    st.subheader("Your own accounts")
+    st.caption("Money sent to or received from these names is filed as **Transfers** and left out of spending "
+               "and income. Any other transfer (IBFT, RAAST, Funds Transfer) to a person counts as spending. "
+               "One per line, as the name appears in bank messages, e.g. `M.ALI`. Dots and spaces don't "
+               "matter, and a single word matches any name containing it.")
+    text = st.text_area("Names of your own accounts and wallets", "\n".join(cfg.own_accounts), height=120,
+                        key="own_accounts_text")
+    if st.button("Save own accounts", type="primary"):
+        cfg.own_accounts = [line.strip() for line in text.splitlines() if line.strip()]
+        save_config(cfg)
+        reset_pipeline()
+        st.rerun()
+    if done := st.session_state.pop("own_refiled", None):
+        st.success(f"Re-filed {done} transaction(s).")
+    changes = recheck_transfers(P.store, cfg.own_accounts)
+    if not changes:
+        st.caption("Your stored transactions already follow this list.")
+        return
+    st.write(f"**{len(changes)} stored transaction(s) would be re-filed** to follow this list. "
+             "Only automatic choices are changed; categories you picked yourself are kept.")
+    view = pd.DataFrame(changes).drop(columns=["id"])
+    st.dataframe(view, hide_index=True, width="stretch", column_config={
+        "date": st.column_config.DateColumn("Date", format="DD MMM YYYY"),
+        "direction": "Type", "merchant": "Merchant", "mode": "Paid with",
+        "amount": st.column_config.NumberColumn(f"Amount ({CUR})", format="%,.2f"),
+        "from": "Now", "to": "Will be", "why": "Why"})
+    if st.button(f"Re-file {len(changes)} transaction(s)"):
+        st.session_state["own_refiled"] = len(recheck_transfers(P.store, cfg.own_accounts, apply=True))
+        st.rerun()
+
+
+def duplicates_section() -> None:
+    """SMS copies of transactions already stored from email (e.g. imported before
+    the duplicate check knew about misread directions)."""
+    st.subheader("Duplicates between email and SMS")
+    if removed := st.session_state.pop("dups_removed", None):
+        st.success(f"Removed {removed} duplicate SMS transaction(s). Importing the SMS file again will not "
+                   "bring them back.")
+    dups = P.store.cross_channel_duplicates()
+    if not dups:
+        st.caption("None found: every SMS transaction is different from your email ones.")
+        return
+    st.write(f"**{len(dups)}** SMS transaction(s) repeat one already stored from email: same day, amount and "
+             "minute. The email copy is kept; untick any SMS row you want to keep.")
+    table = pd.DataFrame(dups)
+    table.insert(0, "remove", True)
+    picked = st.data_editor(
+        table[["remove", "txn_date", "txn_time", "amount", "direction", "merchant", "email_direction",
+               "email_merchant", "id"]],
+        hide_index=True, width="stretch", key="dup_editor",
+        disabled=["txn_date", "txn_time", "amount", "direction", "merchant", "email_direction",
+                  "email_merchant", "id"],
+        column_config={"remove": st.column_config.CheckboxColumn("Remove SMS copy"),
+                       "txn_date": "Date", "txn_time": "Time",
+                       "amount": st.column_config.NumberColumn(f"Amount ({CUR})", format="%,.2f"),
+                       "direction": "SMS read as", "merchant": "SMS merchant",
+                       "email_direction": "Email says", "email_merchant": "Email merchant", "id": None})
+    ids = list(picked.loc[picked["remove"], "id"])
+    if st.button(f"Remove {len(ids)} SMS copies", type="primary", disabled=not ids):
+        n = P.store.delete_transactions(ids)
+        st.session_state["dups_removed"] = n
+        st.rerun()
 
 
 PAGES = {

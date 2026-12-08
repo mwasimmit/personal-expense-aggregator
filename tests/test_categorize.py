@@ -43,3 +43,94 @@ def test_memory_beats_rules_and_grows_confidence():
 
 def test_merchant_key_normalizes_numbers():
     assert merchant_key("JAZZ PREPAID 03001234567") == merchant_key("Jazz Prepaid 03339876543") == "jazz prepaid"
+
+
+# ------------------------------------------------------------ own accounts
+OWN = ["M.ALI", "M.ALEE", "ALI", "ALEE"]
+
+
+def test_own_account_names_match_however_the_bank_writes_them():
+    assert cat.own_account_match(txn("M.ALI"), OWN) == "M.ALI"
+    assert cat.own_account_match(txn("M ALI JAZZ-xxxCASH"), OWN) == "M.ALI"
+    assert cat.own_account_match(txn("Muhammad Alee"), OWN) == "ALEE"
+    # whole words only, and only the merchant (the other party) is searched
+    assert cat.own_account_match(txn("ALIYA STORE"), OWN) is None
+    assert cat.own_account_match({**txn("R.KHAN"), "description": "Dear M.ALI"}, OWN) is None
+    assert cat.own_account_match(txn("M.ALI"), []) is None
+
+
+def test_with_own_accounts_only_they_are_transfers():
+    cats = Store().list_categories()
+    recall = Store().recall
+    mine = cat.categorize_without_llm(txn("M.ALI", "Funds Transfer"), cats, OWN, recall)
+    assert mine.category == "Transfers" and "own account" in mine.reason
+    back = cat.categorize_without_llm(txn("M ALI", "Funds Transfer", direction="credit"), cats, OWN, recall)
+    assert back.category == "Transfers"
+    # a RAAST payment to someone else is no longer a transfer: the LLM decides (None here)
+    assert cat.categorize_without_llm(txn("R.KHAN", "Funds Transfer"), cats, OWN, recall) is None
+    # without a list, the old keyword behaviour stays
+    assert cat.categorize_without_llm(txn("R.KHAN", "Funds Transfer"), cats, [], recall).category == "Transfers"
+
+
+def test_llm_is_never_offered_transfers():
+    cats = Store().list_categories()
+    for direction in ("debit", "credit"):
+        assert "Transfers" not in [c["name"] for c in cat.llm_choices(cats, direction)]
+
+
+def test_card_purchase_is_not_filed_as_transfer_by_the_llm(make_pipeline):
+    from .conftest import FakeLLM
+    p = make_pipeline(FakeLLM(category="Transfers", confidence=0.95))
+    r = p.add_manual({"txn_date": "2026-11-14", "amount": 2478, "merchant": "CORNER SHOP 42",
+                      "direction": "debit", "mode": "Card Purchase"})
+    assert r["transaction"]["category"] != "Transfers"
+
+
+def test_pipeline_uses_own_accounts():
+    from expense_agg.config import AppConfig
+    from expense_agg.pipeline import Pipeline
+    from .conftest import FakeLLM
+    p = Pipeline(cfg=AppConfig(own_accounts=OWN), llm=FakeLLM(category="Other", confidence=0.9))
+    try:
+        mine = p.add_manual({"txn_date": "2026-11-22", "amount": 9000, "merchant": "M.ALI",
+                             "direction": "debit", "mode": "Funds Transfer"})
+        other = p.add_manual({"txn_date": "2026-11-16", "amount": 10000, "merchant": "R.KHAN",
+                              "direction": "debit", "mode": "Funds Transfer"})
+        assert mine["transaction"]["category"] == "Transfers"
+        assert other["transaction"]["category"] == "Other"
+    finally:
+        p.close()
+
+
+def test_recheck_transfers_refiles_only_automatic_choices():
+    from expense_agg.models import Transaction
+    store = Store()
+    rows = {
+        "own_as_other": ("M.ALI", "Funds Transfer", "Other", "llm"),
+        "person_as_transfer": ("R.KHAN", "Funds Transfer", "Transfers", "rule"),
+        "card_as_transfer": ("CORNER SHOP 42", "Card Purchase", "Transfers", "llm"),
+        "own_ok": ("M ALI JAZZ-xxxCASH", "Funds Transfer", "Transfers", "rule"),
+        "user_choice": ("S.AHMED", "Funds Transfer", "Transfers", "user"),
+        "remembered": ("T.NAZ", "Funds Transfer", "Transfers", "memory"),
+    }
+    ids = {}
+    for i, (key, (merchant, mode, category, source)) in enumerate(rows.items()):
+        t = Transaction.model_validate({"txn_date": "2026-11-10", "amount": 100 + i, "direction": "debit",
+                                        "merchant": merchant, "mode": mode, "origin": "sms",
+                                        "source_id": key})
+        ids[key] = store.insert_transaction(t)
+        store.update_transaction(ids[key], category=category, category_source=source)
+
+    # no list yet: only the LLM's transfer choice is undone
+    assert [c["merchant"] for c in cat.recheck_transfers(store, [])] == ["CORNER SHOP 42"]
+
+    preview = cat.recheck_transfers(store, OWN)
+    assert {c["merchant"]: c["to"] for c in preview} == {
+        "M.ALI": "Transfers", "R.KHAN": "Other", "CORNER SHOP 42": "Other"}
+    assert store.get_transaction(ids["person_as_transfer"])["category"] == "Transfers"  # preview writes nothing
+
+    cat.recheck_transfers(store, OWN, apply=True)
+    got = {k: store.get_transaction(v)["category"] for k, v in ids.items()}
+    assert got == {"own_as_other": "Transfers", "person_as_transfer": "Other", "card_as_transfer": "Other",
+                   "own_ok": "Transfers", "user_choice": "Transfers", "remembered": "Transfers"}
+    assert cat.recheck_transfers(store, OWN) == []

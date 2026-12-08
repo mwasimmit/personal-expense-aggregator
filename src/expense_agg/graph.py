@@ -29,7 +29,7 @@ from . import categorize as cat
 from .config import AppConfig
 from .db import Store
 from .models import Transaction, merchant_key, sender_key
-from .profiles import BankProfile, ParseError, find_profile
+from .profiles import BankProfile, ParseError, direction_from_words, find_profile
 
 
 MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
@@ -37,32 +37,6 @@ DATE_IN_TEXT = re.compile(
     rf"\b\d{{4}}-\d{{1,2}}-\d{{1,2}}\b|\b\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}\b"
     rf"|\b\d{{1,2}}[-/ ]{MONTHS}\b|\b{MONTHS}[-/ ]\d{{1,2}}\b", re.IGNORECASE)
 TIME_IN_TEXT = re.compile(r"\b\d{1,2}:\d{2}\b")
-
-# Words that say which way the money moved. Used to check the LLM's direction:
-# "PKR 202,000 sent from your A/C to K.AND" is a payment, whatever the model says.
-DEBIT_WORDS = re.compile(r"\b(?:sent|paid|debited|deducted|withdrawn|withdrawal|spent|charged|purchase[d]?"
-                         r"|transferred to|payment of|used for)\b", re.IGNORECASE)
-CREDIT_WORDS = re.compile(r"\b(?:received|credited|deposited|refund(?:ed)?|reversed|reversal)\b", re.IGNORECASE)
-_AMOUNT_IN_TEXT = re.compile(r"(?:PKR|Rs\.?|USD|EUR|GBP|AED|SAR|INR)\s?\d[\d,]*(?:\.\d+)?", re.IGNORECASE)
-
-
-def direction_from_words(text: str) -> str | None:
-    """'debit' / 'credit' from the sentence holding the first amount (else the
-    whole text); the earliest direction word wins. None when there is none."""
-    m = _AMOUNT_IN_TEXT.search(text)
-    scopes = [text]
-    if m:
-        start = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start())) + 1
-        ends = [i for i in (text.find(". ", m.end()), text.find("\n", m.end())) if i != -1]
-        scopes.insert(0, text[start:min(ends) if ends else len(text)])
-    for scope in scopes:
-        d, c = DEBIT_WORDS.search(scope), CREDIT_WORDS.search(scope)
-        if d or c:
-            if d and (not c or d.start() < c.start()):
-                return "debit"
-            return "credit"
-    return None
-
 
 class PipelineState(TypedDict, total=False):
     # ---- input
@@ -208,9 +182,9 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
         if txn.get("category"):  # chosen by the user in the manual form
             guess = cat.Guess(txn["category"], 1.0, "user", "chosen by you")
         else:
-            guess = cat.from_memory(txn, store.recall) or cat.from_rules(txn, categories)
+            guess = cat.categorize_without_llm(txn, categories, cfg.own_accounts, store.recall)
             if guess is None:
-                allowed = cat.allowed_categories(categories, txn["direction"])
+                allowed = cat.llm_choices(categories, txn["direction"])
                 try:
                     r = llm.categorize(txn, allowed, store.memory_examples())
                     guess = cat.Guess(r["category"], r["confidence"], "llm", r.get("reason", ""))

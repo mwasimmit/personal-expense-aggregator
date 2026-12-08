@@ -167,6 +167,40 @@ class Store:
                 return True
         return False
 
+    def cross_channel_duplicates(self) -> list[dict]:
+        """SMS transactions that repeat one stored from email, by the same rule as
+        :meth:`similar_exists`: same day and amount, and the same minute (any
+        direction, since one may be misread) or, without a time, the same direction.
+        One row per SMS copy, with the email row it repeats ('email_*' columns)."""
+        rows = self.conn.execute(
+            "SELECT s.id, s.txn_date, s.txn_time, s.amount, s.direction, s.merchant, "
+            "e.id, e.txn_time, e.direction, e.merchant "
+            "FROM transactions s JOIN transactions e "
+            "ON e.origin='email' AND s.origin='sms' AND e.txn_date=s.txn_date AND ABS(e.amount-s.amount)<0.005 "
+            "WHERE (s.txn_time IS NOT NULL AND s.txn_time<>'' AND e.txn_time IS NOT NULL AND e.txn_time<>'' "
+            "       AND substr(s.txn_time,1,5)=substr(e.txn_time,1,5)) "
+            "   OR ((s.txn_time IS NULL OR s.txn_time='' OR e.txn_time IS NULL OR e.txn_time='') "
+            "       AND s.direction=e.direction) "
+            "ORDER BY s.txn_date, s.txn_time").fetchall()
+        out, seen = [], set()
+        for (sid, day, time, amount, direction, merchant, eid, etime, edirection, emerchant) in rows:
+            if sid in seen:
+                continue
+            seen.add(sid)
+            out.append({"id": sid, "txn_date": day, "txn_time": time, "amount": amount,
+                        "direction": direction, "merchant": merchant, "email_id": eid,
+                        "email_time": etime, "email_direction": edirection, "email_merchant": emerchant})
+        return out
+
+    def delete_transactions(self, ids: list[str]) -> int:
+        """Delete these rows. Their messages stay marked as processed, so importing
+        the same file again does not bring them back."""
+        n = 0
+        for txn_id in ids:
+            n += self.conn.execute("DELETE FROM transactions WHERE id=?", (txn_id,)).rowcount
+        self.conn.commit()
+        return n
+
     def insert_transaction(self, txn: Transaction) -> str:
         txn_id = txn.fingerprint()
         row = txn.model_dump(mode="json")

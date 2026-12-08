@@ -227,7 +227,8 @@ schtasks /Create /TN "ExpenseAggFetch" /SC MINUTE /MO 30 /TR "\"C:\code\personal
   regex for known formats, the local LLM for others. Messages without a date
   use the time they arrived. After 5 LLM reads from the same sender, the agent
   tries to learn a regex profile; approve it and the rest import instantly. A
-  transaction you got both by email and by SMS is stored once. Importing the
+  transaction you got both by email and by SMS is stored once. To clean up older duplicates, use Settings → Data →
+  *Duplicates between email and SMS* (or `expense-agg dedupe`). Importing the
   same file again adds nothing. In the terminal, choose senders with
   `--contact 8079 --contact MEEZANBANK`.
 * **Many at once**: dashboard → **Import**, or `expense-agg import file.csv`.
@@ -246,6 +247,18 @@ schtasks /Create /TN "ExpenseAggFetch" /SC MINUTE /MO 30 /TR "\"C:\code\personal
   mode.
 * **Set a monthly budget.** Budget bars appear on the Overview page.
 * **Write a good description.** It is what the LLM reads when it has to guess.
+* **List your own accounts** under *Your own accounts*: the names your bank
+  shows when you send money to your own wallet or another account of yours,
+  e.g. `M.ALI` (one per line; dots and spaces don't matter). Money sent to
+  or received from them is a *Transfer* and is left out of spending and income.
+  Every other IBFT/RAAST/Funds Transfer to a person then counts as spending.
+  After saving, the page lists stored transactions that would be re-filed;
+  click **Re-file** to apply. Only automatic choices change, never yours.
+  In the terminal: `expense-agg own-accounts "M.ALI" "ALEE"`.
+
+  Without this list every transfer is left out of the totals, including
+  payments to other people such as rent. The LLM never picks *Transfers*; only
+  this list, keyword rules or your own choices do.
 
 Every time you pick a category in the Review page or change one in the
 Transactions table, the app remembers the merchant. Next time it is
