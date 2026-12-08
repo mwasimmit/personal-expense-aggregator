@@ -2,9 +2,9 @@ Dear Customer,
 
 PKR 10,560.00 sent from your account xxx1234 with the following details:
 
-Beneficiary Account Title: : Z.ZAID
+Beneficiary Account Title: : Z.KHAN
 
-Branch : G10 MARKAZ BR ISD
+Branch : MAIN BR KHI
 
 Transaction Date : 29-Nov-2026
 
