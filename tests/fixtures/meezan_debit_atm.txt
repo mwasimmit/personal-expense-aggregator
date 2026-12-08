@@ -6,7 +6,7 @@ Mode : VISA ATM CW
 
 Terminal Name : AABPARA BR ISD
 
-Branch : G10 MARKAZ BR ISD
+Branch : MAIN BR KHI
 
 Transaction Date : 26-Nov-2026
 

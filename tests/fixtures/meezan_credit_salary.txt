@@ -4,7 +4,7 @@ PKR 135,496.00 received to your account xxx1234 with the following details:
 
 Beneficiary Account : AGPRPKKA AC# XXX
 
-Branch : G10 MARKAZ BR ISD
+Branch : MAIN BR KHI
 
 Narration : .
 
