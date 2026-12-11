@@ -160,6 +160,27 @@ terminal with `expense-agg review`.
   bank profile. Accept it in Settings → Bank profiles and that bank's emails
   no longer need the LLM.
 
+### Adding another bank or a wallet (JazzCash, EasyPaisa...)
+
+Settings → Bank profiles → **Add a bank or wallet**:
+
+1. Give it a name (e.g. *JazzCash*) and choose whether its alerts come by
+   **Email** or **SMS**. For both, add it twice: once for each.
+2. **Sender**: for email, the From address of its alerts (it is added to
+   the senders the app reads); for SMS, the sender exactly as it appears in
+   your SMS export (e.g. `8558`).
+3. Paste 2-5 real alerts, with a line containing `---` between them. Mix
+   money out and money in; each should contain the amount and a date.
+4. Click **Draft and test profile**. The LLM reads each sample once, then the
+   app works out the format and shows what it reads from every sample.
+   Check the amounts, money in/out, dates and names, then **Save profile**.
+
+From then on those alerts are read instantly without the LLM: fetch email as
+usual, or import the wallet's SMS on the Import page. A profile you no longer
+want can be removed under *Profiles in use*. Make sure **Your own accounts**
+(Settings → Categories) lists the names your bank and wallet use for you, so
+money moved between them is a transfer, not spending or income.
+
 All commands: `expense-agg --help`.
 
 | Command | What it does |

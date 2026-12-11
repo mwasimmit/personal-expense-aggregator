@@ -606,23 +606,34 @@ def settings():
             cats[["name", "kind", "description", "keywords", "monthly_budget"]], num_rows="dynamic",
             hide_index=True, width="stretch", key="cat_editor",
             column_config={
-                "kind": st.column_config.SelectboxColumn(options=["expense", "income", "transfer"], required=True),
+                # Not `required`: Streamlit leaves a new row out of the result until every
+                # required cell is filled, so a new category without a kind was silently lost.
+                "kind": st.column_config.SelectboxColumn(options=["expense", "income", "transfer"], default="expense"),
                 "monthly_budget": st.column_config.NumberColumn(f"Monthly budget ({CUR})", format="%,.0f"),
                 "keywords": st.column_config.TextColumn(width="large"),
             })
+        if saved := st.session_state.pop("cats_saved", None):
+            st.success(saved)
         if st.button("Save categories", type="primary"):
+            def text(v) -> str:
+                return "" if v is None or (isinstance(v, float) and pd.isna(v)) else str(v).strip()
+
             keep = set()
-            for _, r in edited.dropna(subset=["name"]).iterrows():
-                name = str(r["name"]).strip()
+            for _, r in edited.iterrows():
+                name = text(r["name"])
                 if not name:
                     continue
                 keep.add(name)
                 budget = float(r["monthly_budget"]) if pd.notna(r["monthly_budget"]) and r["monthly_budget"] else None
-                P.store.upsert_category(name, r["kind"] or "expense", r["description"] or "",
-                                        [k for k in str(r["keywords"] or "").split(",")], budget)
-            for old in set(cats["name"]) - keep:
+                P.store.upsert_category(name, text(r["kind"]) or "expense", text(r["description"]),
+                                        text(r["keywords"]).split(","), budget)
+            added, removed = keep - set(cats["name"]), set(cats["name"]) - keep
+            for old in removed:
                 P.store.delete_category(old)
-            st.success("Categories saved.")
+            parts = [f"added {', '.join(sorted(added))}" if added else "",
+                     f"removed {', '.join(sorted(removed))}" if removed else ""]
+            st.session_state["cats_saved"] = "Categories saved" + (": " + "; ".join(p for p in parts if p) if any(parts) else ".")
+            st.session_state.pop("cat_editor", None)
             st.rerun()
         own_accounts_section(cfg)
 
@@ -641,11 +652,21 @@ def settings():
                 if r.button("Reject", key=f"rej_{s['sender_key']}"):
                     P.reject_suggestion(s["sender_key"])
                     st.rerun()
+        add_account_section()
+        st.subheader("Profiles in use")
         st.write("Built-in and your own bank profiles (fast regex parsing):")
-        st.dataframe(pd.DataFrame([{"id": p.id, "bank": p.name, "currency": p.currency} for p in P.profiles]),
+        st.dataframe(pd.DataFrame([{"id": p.id, "bank / wallet": p.name, "currency": p.currency,
+                                    "senders": ", ".join(p.match.senders)} for p in P.profiles]),
                      hide_index=True)
-        st.caption(f"Add YAML profiles to {app_home() / 'profiles'} or use `expense-agg profile draft` "
-                   "to let the agent write one from sample emails.")
+        own = user_profile_ids()
+        if own:
+            c1, c2 = st.columns([2, 1], vertical_alignment="bottom")
+            gone = c1.selectbox("Remove one of your profiles", own, index=None, placeholder="Choose a profile")
+            if c2.button("Remove", disabled=not gone):
+                P.delete_profile(gone)
+                reset_pipeline()
+                st.rerun()
+        st.caption(f"Profiles are YAML files in {app_home() / 'profiles'}; you can also edit them by hand.")
         sample = st.text_area("Test a sample email", height=160)
         if sample.strip():
             prof = find_profile(P.profiles, None, sample)
@@ -664,6 +685,91 @@ def settings():
         duplicates_section()
         st.subheader("Recently processed emails")
         st.dataframe(P.store.processing_log(), hide_index=True, width="stretch")
+
+
+def user_profile_ids() -> list[str]:
+    import yaml
+    ids = []
+    for path in sorted((app_home() / "profiles").glob("*.y*ml")):
+        try:
+            ids.append((yaml.safe_load(path.read_text(encoding="utf-8")) or {})["id"])
+        except Exception:
+            continue
+    return ids
+
+
+def add_account_section() -> None:
+    """Teach the app a new bank or wallet (e.g. JazzCash) from a few pasted alerts."""
+    st.subheader("Add a bank or wallet")
+    st.caption("Paste 2-5 transaction alerts from the new account. The agent works out the format, tests it on "
+               "your samples and shows what it reads. After you save, those alerts are read instantly without "
+               "the LLM. Use a mix: money out and money in.")
+    with st.form("add_account"):
+        c1, c2, c3 = st.columns([2, 1, 2])
+        name = c1.text_input("Name", placeholder="e.g. JazzCash")
+        channel = c2.radio("Alerts come by", ["email", "sms"], horizontal=True,
+                           format_func=lambda c: "Email" if c == "email" else "SMS")
+        sender = c3.text_input("Sender", placeholder="email address, or SMS sender name/number",
+                               help="Email: the From address of the alerts, e.g. alerts@wallet.com - it is added "
+                                    "to the senders the app reads. SMS: the sender exactly as it appears in your "
+                                    "SMS export, e.g. 8558 or JazzCash.")
+        pasted = st.text_area("Sample alerts (put a line with --- between them)", height=220,
+                              placeholder="Rs 1,000.00 sent to ... on 01-Dec-2026\n---\nRs 500.00 received from ...")
+        go = st.form_submit_button("Draft and test profile", type="primary")
+    if go:
+        from expense_agg.profile_builder import split_samples
+        samples = split_samples(pasted)
+        if not name.strip() or not sender.strip():
+            st.warning("Fill in the name and the sender.")
+        elif not 2 <= len(samples) <= 5:
+            st.warning(f"Paste 2 to 5 alerts separated by a line with --- (found {len(samples)}).")
+        else:
+            ok, msg = P.check_llm()
+            if not ok:
+                st.error(f"The LLM is needed to draft a profile: {msg}")
+            else:
+                with st.spinner("Reading the samples and drafting a profile... (up to a few minutes on CPU)"):
+                    draft = P.draft_profile(name.strip(), channel, sender.strip(), samples)
+                st.session_state["account_draft"] = {**draft, "channel": channel, "sender": sender.strip(),
+                                                     "name": name.strip()}
+    if saved := st.session_state.pop("account_saved", None):
+        st.success(saved)
+    draft = st.session_state.get("account_draft")
+    if not draft:
+        return
+    with st.container(border=True):
+        if not draft.get("profile_yaml"):
+            st.error("Could not draft a profile from these samples.")
+            for problem in draft["problems"]:
+                st.write(f"- {problem}")
+            st.caption("Try other samples (each must contain the amount and a date), or a bigger model.")
+            if st.button("Close"):
+                st.session_state.pop("account_draft")
+                st.rerun()
+            return
+        if draft["passed"]:
+            st.success(f"**{draft['name']}** profile works on all {len(draft['preview'])} samples. "
+                       "Check what it read below.")
+        else:
+            st.warning("The profile has problems on some samples:\n\n- " + "\n- ".join(draft["problems"]))
+        st.dataframe(pd.DataFrame(draft["preview"]), hide_index=True, width="stretch", column_config={
+            "amount": st.column_config.NumberColumn(format="%,.2f")})
+        with st.expander("Profile (YAML)"):
+            st.code(draft["profile_yaml"], language="yaml")
+        exists = draft["id"] in user_profile_ids()
+        replace = st.checkbox(f"Replace my existing profile '{draft['id']}'") if exists else True
+        c1, c2, _ = st.columns([1, 1, 3])
+        if c1.button("Save profile", type="primary", disabled=not replace):
+            path = P.save_profile(draft["profile_yaml"], draft["channel"], draft["sender"])
+            st.session_state.pop("account_draft")
+            note = " Its sender was added to Settings -> Email." if draft["channel"] == "email" else \
+                " Import its SMS on the Import page."
+            st.session_state["account_saved"] = f"Saved {path}.{note}"
+            reset_pipeline()
+            st.rerun()
+        if c2.button("Discard"):
+            st.session_state.pop("account_draft")
+            st.rerun()
 
 
 def own_accounts_section(cfg) -> None:
