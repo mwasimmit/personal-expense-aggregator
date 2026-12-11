@@ -45,7 +45,7 @@ class ProfileDraft(BaseModel):
     date_format: str = Field(description="Python strptime format of date_example, e.g. '%d-%b-%Y' for 26-Nov-2026")
     time_key: str | None = Field(None, description="Label before the time if 'Label : value', else null")
     merchant_keys: list[str] = Field(default_factory=list, description="Labels whose value is the merchant/payee")
-    merchant_after_word: str | None = Field(None, description="If there are no labels: the word right before the merchant name, e.g. 'at'")
+    merchant_after_word: str | None = Field(None, description="If there are no labels: the word right before the merchant name, e.g. 'at' (several: 'to|from')")
     mode_key: str | None = Field(None, description="Label for the channel/mode, if any")
     reference_key: str | None = Field(None, description="Label for transaction/reference ID, if any")
 
@@ -94,7 +94,9 @@ def draft_to_profile(d: ProfileDraft, sender: str | None = None) -> BankProfile:
         fields=fields,
         date_regex=format_to_regex(d.date_format),
         time_regex=r"\b\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AaPp][Mm])?\b",
-        merchant_regex=(rf"(?i)\b{re.escape(d.merchant_after_word)}\s+(?P<merchant>[A-Z0-9][A-Za-z0-9&.'\- ]{{2,40}}?)(?=\s+on\b|\s+dated\b|[.,]|$)"
+        merchant_regex=(rf"(?i)\b(?:{'|'.join(re.escape(w) for w in d.merchant_after_word.split('|') if w)})\s+"
+                        r"(?P<merchant>[A-Z0-9][A-Za-z0-9&.'\- ]{2,40}?)"
+                        r"(?=\s+(?:on|dated|from|to|in|via|at|ref|tid)\b|\s+\d|,|\.(?:\s|$)|$)"
                         if d.merchant_after_word and not d.merchant_keys else None),
         date_formats=list(dict.fromkeys([d.date_format, "%d-%b-%Y", "%d/%m/%Y", "%Y-%m-%d"])),
         time_formats=["%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M%p"],
@@ -231,8 +233,9 @@ def infer_draft(samples: list[str], expected: list[dict], sender: str | None = N
             for text, m in zip(samples, merchants):
                 hit = re.search(rf"(\w+)\s+{re.escape(m)}", text)
                 befores.add(hit.group(1).lower() if hit else None)
-            if len(befores) == 1 and None not in befores:
-                after_word = befores.pop()
+            # "sent to X" / "received from Y": a few different words are fine.
+            if None not in befores and 1 <= len(befores) <= 3:
+                after_word = "|".join(sorted(befores))
 
     name = (sender or "my bank").split(".")[0]
     return ProfileDraft(
@@ -328,3 +331,48 @@ def build_profile_agent(model):
     g.add_edge("draft", "build_and_test")
     g.add_conditional_edges("build_and_test", route, ["draft", END])
     return g.compile()
+
+
+# ------------------------------------------- "Add a bank or wallet" (UI/CLI)
+CHANNELS = ("email", "sms")
+
+
+def split_samples(text: str) -> list[str]:
+    """Pasted alerts separated by a line of dashes ('---') -> list of samples."""
+    parts = re.split(r"(?m)^\s*-{3,}\s*$", text or "")
+    return [p.strip() for p in parts if p.strip()]
+
+
+def profile_id_for(name: str, channel: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", (name or "").lower()).strip("_") or "my_account"
+    return f"{slug}_{channel}"
+
+
+def finalize_profile(profile_yaml: str, name: str, channel: str, sender_key: str | None) -> BankProfile:
+    """Give a drafted profile the user's name, a per-channel id and the sender to match."""
+    data = yaml.safe_load(profile_yaml)
+    data["id"] = profile_id_for(name, channel)
+    data["name"] = name.strip()
+    match = data.setdefault("match", {})
+    match["senders"] = [sender_key] if sender_key else []
+    return BankProfile.model_validate(data)
+
+
+def profile_to_yaml(profile: BankProfile) -> str:
+    return yaml.safe_dump(profile.model_dump(exclude_none=True), sort_keys=False, allow_unicode=True)
+
+
+def preview_profile(profile: BankProfile, samples: list[str]) -> list[dict]:
+    """What the profile reads from each sample, for the user to check."""
+    rows = []
+    for n, text in enumerate(samples, 1):
+        row = {"sample": n, "amount": None, "direction": None, "date": None, "time": None,
+               "merchant": None, "mode": None, "problem": None}
+        try:
+            f = profile.parse(text)
+            row.update(amount=f["amount"], direction=f["direction"], date=f.get("txn_date"),
+                       time=f.get("txn_time"), merchant=f.get("merchant"), mode=f.get("mode"))
+        except ParseError as exc:
+            row["problem"] = str(exc)
+        rows.append(row)
+    return rows

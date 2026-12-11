@@ -110,6 +110,89 @@ class Pipeline:
             made.append({"sender_key": key, "status": status})
         return made
 
+    def _expected_fields(self, text: str) -> dict | None:
+        """The LLM's reading of one sample (amount, direction, date), grounded in the
+        text, so the profile builder can infer the format instead of guessing it."""
+        from .graph import DATE_IN_TEXT
+        from .profiles import direction_from_words
+
+        try:
+            r = self.llm.extract(text, self.cfg.currency)
+        except Exception:
+            return None
+        if not r.is_transaction or r.amount is None or str(r.amount) == "":
+            return None
+        amount = float(r.amount)
+        plain = text.replace(",", "")
+        if not any(s in plain for s in {f"{amount:.2f}", f"{amount:g}", str(int(amount))}):
+            return None
+        out = {"amount": amount, "currency": r.currency, "direction": direction_from_words(text) or r.direction,
+               "txn_date": r.date if DATE_IN_TEXT.search(text) else None}
+        for field, value in (("merchant", r.merchant), ("txn_time", r.time), ("reference", r.reference)):
+            if value and str(value) in text:  # only values really in the text
+                out[field] = value
+        return out
+
+    def draft_profile(self, name: str, channel: str, sender: str, samples: list[str], model=None) -> dict:
+        """Draft and test a profile for a new bank or wallet from pasted sample alerts.
+        Nothing is saved: see :meth:`save_profile`."""
+        from .models import sender_key
+        from .profile_builder import build_profile_agent, finalize_profile, preview_profile, profile_to_yaml
+
+        key = sender_key(f"sms:{sender.strip()}" if channel == "sms" else sender.strip())
+        expected = [self._expected_fields(s) for s in samples]
+        agent = build_profile_agent(model or getattr(self.llm, "model", None))
+        state = {"samples": samples, "sender": key, "attempts": 0}
+        if all(expected):
+            state["expected"] = expected
+        try:
+            result = agent.invoke(state)
+        except Exception as exc:
+            result = {"problems": [f"agent error: {exc}"[:300]], "passed": False, "log": []}
+        out = {"sender_key": key, "passed": bool(result.get("passed")), "log": result.get("log") or [],
+               "problems": result.get("problems") or [], "profile_yaml": None, "preview": []}
+        if result.get("profile_yaml"):
+            profile = finalize_profile(result["profile_yaml"], name, channel, key)
+            out.update(profile_yaml=profile_to_yaml(profile), id=profile.id,
+                       preview=preview_profile(profile, samples))
+        return out
+
+    def save_profile(self, profile_yaml: str, channel: str, sender: str) -> str:
+        """Save a drafted profile, start using it, and (email) read that sender's mail."""
+        import yaml
+        from .config import load_config, save_config, user_profiles_dir
+        from .profiles import BankProfile
+
+        profile = BankProfile.model_validate(yaml.safe_load(profile_yaml))
+        path = user_profiles_dir() / f"{profile.id}.yaml"
+        path.write_text(profile_yaml, encoding="utf-8")
+        cfg = load_config()  # the file, not a possibly older copy in memory
+        if channel == "email" and sender.strip() and \
+                sender.strip().lower() not in [s.lower() for s in cfg.email.senders]:
+            cfg.email.senders.append(sender.strip())
+            save_config(cfg)
+        self.cfg = cfg
+        self.reload_profiles()
+        return str(path)
+
+    def delete_profile(self, profile_id: str) -> bool:
+        """Remove one of the user's own profiles (built-in ones cannot be removed)."""
+        from .config import user_profiles_dir
+
+        removed = False
+        for path in user_profiles_dir().glob("*.y*ml"):
+            import yaml
+            try:
+                pid = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("id")
+            except Exception:
+                continue
+            if pid == profile_id:
+                path.unlink()
+                removed = True
+        if removed:
+            self.reload_profiles()
+        return removed
+
     def accept_suggestion(self, sender_key: str) -> str:
         """Save the suggested profile to the user profiles folder and start using it."""
         import yaml

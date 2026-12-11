@@ -75,3 +75,63 @@ def test_sent_transfers_are_debits_despite_footer():
         assert out["direction"] == "debit", name
         assert out["merchant"] == merchant
         assert out["mode"] == "Funds Transfer"
+
+
+# ------------------------------------------------ add a bank or wallet
+WALLET = [
+    "Rs 1,500.00 sent to A.KHAN 0300xxxx123 from your JazzCash account on 01-Dec-2026 at 14:20. TID 1234567.",
+    "Rs 2,000.00 received from M.ALI in your JazzCash account on 03-Dec-2026 at 09:05. TID 7654321.",
+    "Rs 750.00 paid to K-ELECTRIC from your JazzCash account on 05-Dec-2026 at 18:45. TID 1112223.",
+]
+WALLET_FACTS = [(1500, "debit", "2026-12-01", "A.KHAN"), (2000, "credit", "2026-12-03", "M.ALI"),
+                (750, "debit", "2026-12-05", "K-ELECTRIC")]
+
+
+def wallet_llm():
+    from .conftest import FakeLLM, extraction
+
+    def read(text):
+        a, d, dt, m = WALLET_FACTS[WALLET.index(text)] if text in WALLET else (900, "debit", "2026-12-07", None)
+        return extraction(amount=a, currency="PKR", direction=d, date=dt, merchant=m)
+    return FakeLLM(read)
+
+
+def test_split_samples():
+    from expense_agg.profile_builder import split_samples
+    assert split_samples("one\n---\ntwo\n  -----  \nthree\n---\n") == ["one", "two", "three"]
+    assert split_samples("") == []
+
+
+def test_wallet_profile_is_drafted_from_pasted_samples_and_used(make_pipeline):
+    p = make_pipeline(wallet_llm())
+    draft = p.draft_profile("JazzCash", "sms", "8558", WALLET)
+    assert draft["passed"], draft["problems"]
+    assert draft["id"] == "jazzcash_sms" and draft["sender_key"] == "sms:8558"
+    assert [(r["amount"], r["direction"], r["date"], r["merchant"]) for r in draft["preview"]] == \
+        [(float(a), d, dt, m) for a, d, dt, m in WALLET_FACTS]
+
+    p.save_profile(draft["profile_yaml"], "sms", "8558")
+    assert "jazzcash_sms" in [x.id for x in p.profiles]
+    p.llm.calls.clear()
+    r = p.process_text("Rs 900.00 sent to Z.KHAN from your JazzCash account on 07-Dec-2026 at 10:00. TID 999.",
+                       sender="sms:8558", origin="sms", source_id="sms:w1")
+    assert "extract" not in p.llm.calls          # read by the new profile, not the LLM
+    assert r["transaction"]["bank"] == "JazzCash" and r["transaction"]["merchant"] == "Z.KHAN"
+
+    assert p.delete_profile("jazzcash_sms")
+    assert "jazzcash_sms" not in [x.id for x in p.profiles]
+
+
+def test_saving_an_email_profile_adds_its_sender():
+    from expense_agg.config import load_config
+    from expense_agg.pipeline import Pipeline
+    p = Pipeline(llm=wallet_llm())
+    try:
+        draft = p.draft_profile("JazzCash", "email", "alerts@wallet.example", WALLET)
+        assert draft["sender_key"] == "wallet.example"
+        p.save_profile(draft["profile_yaml"], "email", "alerts@wallet.example")
+        assert "alerts@wallet.example" in load_config().email.senders
+        p.save_profile(draft["profile_yaml"], "email", "Alerts@Wallet.example")   # no duplicate
+        assert load_config().email.senders.count("alerts@wallet.example") == 1
+    finally:
+        p.close()
