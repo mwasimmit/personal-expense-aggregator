@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     origin              TEXT NOT NULL,
     source_id           TEXT,
     notes               TEXT,
+    source_text         TEXT,
     created_at          TEXT NOT NULL,
     updated_at          TEXT
 );
@@ -99,6 +100,17 @@ CREATE TABLE IF NOT EXISTS pending_reviews (
     created_at TEXT NOT NULL
 );
 
+-- The user's own category rules: "alert contains X -> category Y". They beat
+-- the merchant memory, so one shared merchant (e.g. 1BILL) can be split.
+CREATE TABLE IF NOT EXISTS category_rules (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    contains   TEXT NOT NULL,              -- comma-separated phrases (all must appear), or a regex
+    is_regex   INTEGER NOT NULL DEFAULT 0,
+    direction  TEXT,                       -- debit | credit | NULL (either)
+    category   TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -111,7 +123,7 @@ TXN_COLUMNS = [
     "id", "txn_date", "txn_time", "amount", "currency", "direction", "account", "mode",
     "merchant", "description", "reference", "bank", "category", "category_source",
     "category_confidence", "category_reason", "origin", "source_id", "notes",
-    "created_at", "updated_at",
+    "source_text", "created_at", "updated_at",
 ]
 
 
@@ -132,10 +144,14 @@ class Store:
         self.conn = sqlite3.connect(self.path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
-        try:  # databases created by v0.1.0 lack this column
-            self.conn.execute("ALTER TABLE processed_messages ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1")
-        except sqlite3.OperationalError:
-            pass
+        for table, column in [  # columns added after the first release
+            ("processed_messages", "attempts INTEGER NOT NULL DEFAULT 1"),
+            ("transactions", "source_text TEXT"),  # the alert as received, for your category rules
+        ]:
+            try:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+            except sqlite3.OperationalError:
+                pass
         if not self.conn.execute("SELECT 1 FROM categories LIMIT 1").fetchone():
             for cat in load_default_categories():
                 self.upsert_category(**cat)
@@ -405,6 +421,22 @@ class Store:
 
     def remove_pending_review(self, thread_id: str) -> None:
         self.conn.execute("DELETE FROM pending_reviews WHERE thread_id=?", (thread_id,))
+        self.conn.commit()
+
+    # ------------------------------------------------------- category rules
+    def list_rules(self) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM category_rules ORDER BY id").fetchall()
+        return [{**dict(r), "is_regex": bool(r["is_regex"])} for r in rows]
+
+    def add_rule(self, contains: str, category: str, direction: str | None = None, is_regex: bool = False) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO category_rules(contains, is_regex, direction, category, created_at) VALUES (?,?,?,?,?)",
+            (contains.strip(), int(is_regex), direction or None, category, _now()))
+        self.conn.commit()
+        return cur.lastrowid
+
+    def delete_rule(self, rule_id: int) -> None:
+        self.conn.execute("DELETE FROM category_rules WHERE id=?", (rule_id,))
         self.conn.commit()
 
     # ---------------------------------------------------------------- settings

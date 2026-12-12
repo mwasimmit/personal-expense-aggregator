@@ -182,7 +182,8 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
         if txn.get("category"):  # chosen by the user in the manual form
             guess = cat.Guess(txn["category"], 1.0, "user", "chosen by you")
         else:
-            guess = cat.categorize_without_llm(txn, categories, cfg.own_accounts, store.recall)
+            guess = cat.categorize_without_llm(txn, categories, cfg.own_accounts, store.recall,
+                                               rules=store.list_rules(), text=state.get("text"))
             if guess is None:
                 allowed = cat.llm_choices(categories, txn["direction"])
                 try:
@@ -214,7 +215,8 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
         return {"transaction": txn, "trace": [f"human_review: {decision['category']}"]}
 
     def store_txn(state: PipelineState) -> dict:
-        txn = Transaction.model_validate(state["transaction"])
+        text = (state.get("text") or "").strip()[:20_000] or None
+        txn = Transaction.model_validate({**state["transaction"], "source_text": text})
         txn_id = store.insert_transaction(txn)
         return {"txn_id": txn_id, "status": "stored", "trace": ["store: saved"]}
 

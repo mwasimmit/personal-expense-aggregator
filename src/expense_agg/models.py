@@ -44,6 +44,9 @@ class Transaction(BaseModel):
     origin: Origin = "email"
     source_id: str | None = Field(None, description="Email Message-ID, import row hash...")
     notes: str | None = None
+    # The alert as received (email/SMS text), kept locally so your category rules
+    # can match details the cleaned fields drop, such as a 1BILL consumer number.
+    source_text: str | None = Field(None, max_length=20_000)
 
     @field_validator("currency")
     @classmethod
