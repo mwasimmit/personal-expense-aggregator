@@ -69,7 +69,8 @@ def describe_counts(counts: dict[str, int]) -> str:
     names = {"stored": "stored", "pending_review": "sent to Review", "duplicate": "duplicates (already stored)",
              "already_processed": "already imported", "not_transaction": "not transactions",
              "stopped_for_profile": "left for after you approve the profile",
-             "llm_error": "failed (LLM not reachable)", "invalid": "unreadable", "discarded": "discarded"}
+             "llm_error": "failed (LLM not reachable)", "invalid": "unreadable", "discarded": "discarded",
+             "still_in_review": "still in Review (the LLM was not sure)"}
     parts = []
     for key, n in sorted(counts.items(), key=lambda kv: -kv[1]):
         if key.startswith("skipped_"):
@@ -327,10 +328,38 @@ def transactions():
 def review():
     st.title("Review queue")
     st.caption("The agent was not confident about these. Your answer is saved and remembered for this merchant.")
+    job_panel(("review_retry",))
+    if note := st.session_state.pop("review_note", None):
+        (st.success if note[0] == "ok" else st.warning)(note[1])
     items = P.pending_reviews()
     if not items:
         st.success("Nothing to review.")
         return
+    busy = bool(JOBS.job and JOBS.job.running)
+    no_llm = sum(str(i.get("reason") or "").startswith("LLM unavailable") for i in items)
+    with st.container(border=True):
+        st.markdown(f"**Ask the LLM again** - {len(items)} item(s) waiting"
+                    + (f", {no_llm} of them because the LLM was not reachable" if no_llm else ""))
+        st.caption("Was Ollama off when these came in, or have you since switched to a better model? Start the "
+                   "LLM, then send the items back: the ones it is now sure about are stored, the rest stay here "
+                   "with its new suggestion. Your rules and remembered merchants are used first.")
+        c1, c2 = st.columns([2, 3])
+        which = c1.radio("Which items", ["all", "unreachable"], horizontal=True, label_visibility="collapsed",
+                         format_func={"all": f"All {len(items)}",
+                                      "unreachable": f"Only LLM-unreachable ({no_llm})"}.get,
+                         disabled=not no_llm, index=0)
+        if c2.button("Ask the LLM again", type="primary", disabled=busy, key="retry_all"):
+            ok, msg = P.check_llm()
+            if not ok:
+                st.error(f"The LLM is not reachable: {msg}. Start Ollama (or check Settings -> Model) and try again.")
+            else:
+                ids = None if which == "all" else [i["thread_id"] for i in items
+                                                   if str(i.get("reason") or "").startswith("LLM unavailable")]
+                start_job("review_retry", "Asking the LLM again",
+                          lambda job, p: p.retry_reviews(ids, progress=job.write,
+                                                         on_step=lambda n, t, k: job.progress(n, t, k)))
+        if busy:
+            st.caption("Another job is running; wait for it to finish.")
     for item in items:
         t = item["transaction"]
         with st.container(border=True):
@@ -341,10 +370,23 @@ def review():
             a.caption(f"Suggestion: {item['suggested_category']} - {item.get('reason') or ''}")
             choices = item["choices"]
             idx = choices.index(item["suggested_category"]) if item["suggested_category"] in choices else 0
-            choice = b.selectbox("Category", choices, index=idx, key=f"c_{item['thread_id']}")
-            s, d = b.columns(2)
+            choice = b.selectbox("Category", choices, index=idx, key=f"c_{item['thread_id']}_{item['suggested_category']}")
+            s, r, d = b.columns(3)
             if s.button("Save", key=f"s_{item['thread_id']}", type="primary", width="stretch"):
                 P.resolve_review(item["thread_id"], category=choice)
+                st.rerun()
+            if r.button("Ask LLM", key=f"r_{item['thread_id']}", width="stretch", disabled=busy,
+                        help="Let the LLM categorize this one again"):
+                with st.spinner("Asking the LLM..."):
+                    res = P.retry_review(item["thread_id"])
+                t2 = res.get("transaction") or {}
+                if res.get("llm_failed"):
+                    st.session_state["review_note"] = ("warn", "The LLM is still not reachable; the item stays.")
+                elif res.get("status") == "stored":
+                    st.session_state["review_note"] = ("ok", f"Stored as {t2.get('category')}.")
+                else:
+                    st.session_state["review_note"] = ("warn", f"The LLM suggests {t2.get('category')} but is not "
+                                                               "sure; it stays here for you to confirm.")
                 st.rerun()
             if d.button("Discard", key=f"d_{item['thread_id']}", width="stretch"):
                 P.resolve_review(item["thread_id"], discard=True)

@@ -72,13 +72,51 @@ class Pipeline:
         return self.store.list_pending_reviews()
 
     def resolve_review(self, thread_id: str, category: str | None = None, discard: bool = False) -> dict:
-        decision = {"discard": True} if discard else {"category": category}
+        return self.resolve_review_decision(thread_id, {"discard": True} if discard else {"category": category})
+
+    def resolve_review_decision(self, thread_id: str, decision: dict) -> dict:
         result = self._run(Command(resume=decision), thread_id)
         if result.get("status") != "pending_review":
             self.store.remove_pending_review(thread_id)
             if thread_id.startswith("msg:"):
                 self.store.mark_processed(thread_id[4:], result.get("status", "unknown"))
         return result
+
+    def retry_review(self, thread_id: str) -> dict:
+        """Categorize one review item again (e.g. the LLM was off when it came in).
+        Confident now -> stored; otherwise it stays in Review with the new suggestion."""
+        return self.resolve_review_decision(thread_id, {"retry": True})
+
+    def retry_reviews(self, thread_ids: list[str] | None = None, progress=print, on_step=None,
+                      max_llm_failures: int = 3) -> dict[str, int]:
+        """Send review items (all, or these) back through categorization.
+        Stops after ``max_llm_failures`` LLM failures in a row, so a dead Ollama does not
+        walk through thousands of items."""
+        ok, msg = self.check_llm()
+        if not ok:
+            progress(f"The LLM is not reachable: {msg}. Nothing was changed.")
+            return {"llm_error": 1}
+        wanted = set(thread_ids) if thread_ids is not None else None
+        items = [i["thread_id"] for i in self.pending_reviews() if wanted is None or i["thread_id"] in wanted]
+        counts: dict[str, int] = {}
+        failures = 0
+        for n, thread_id in enumerate(items, 1):
+            result = self.retry_review(thread_id)
+            key = result.get("status", "unknown")
+            if key == "pending_review":
+                key = "still_in_review"
+            if result.get("llm_failed"):
+                failures, key = failures + 1, "llm_error"
+            else:
+                failures = 0
+            counts[key] = counts.get(key, 0) + 1
+            if on_step:
+                on_step(n, len(items), key)
+            if failures >= max_llm_failures:
+                progress(f"Stopped: the LLM failed {failures} times in a row. Check Ollama and try again; "
+                         f"{len(items) - n} item(s) were not tried.")
+                break
+        return counts
 
     # --------------------------------------------------- LLM health check
     def check_llm(self) -> tuple[bool, str]:

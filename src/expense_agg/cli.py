@@ -183,9 +183,15 @@ def add(amount: float = typer.Argument(...), merchant: str = typer.Argument(...)
 
 
 @app.command()
-def review():
+def review(retry: bool = typer.Option(False, "--retry",
+                                      help="First let the LLM categorize every waiting item again (e.g. Ollama was "
+                                           "off when they came in). Sure answers are stored; the rest stay.")):
     """Answer pending 'which category is this?' questions in the terminal."""
     p = _pipeline()
+    if retry:
+        counts = p.retry_reviews(progress=console.print)
+        console.print("Asked the LLM again: " + (", ".join(f"{n} {k.replace('_', ' ')}" for k, n in counts.items())
+                                                 or "nothing waiting"))
     items = p.pending_reviews()
     if not items:
         console.print("[green]Nothing to review.[/]")

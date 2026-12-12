@@ -258,3 +258,74 @@ def test_reimport_reads_every_date_whatever_the_first_run_setting(make_pipeline,
     p.store.forget_email_imports()
     fetch_all(p, progress=lambda *_: None, since=ALL_DATES)
     assert seen == [ALL_DATES, ALL_DATES]       # the second batch continues from the same date
+
+
+# ------------------------------------------------ review items: ask the LLM again
+class FlakyLLM(FakeLLM):
+    """Down until switched on, like Ollama started after the first import."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.up = False
+
+    def categorize(self, txn, categories, examples):
+        if not self.up:
+            self.calls.append("categorize-failed")
+            raise ConnectionError("Ollama is not running")
+        return super().categorize(txn, categories, examples)
+
+
+def unknown_shop(i):
+    return {"txn_date": "2026-11-05", "amount": 100 + i, "merchant": f"ZXQ TRADERS {chr(65 + i)}",
+            "mode": "Online Payment", "direction": "debit"}
+
+
+def test_retry_reviews_once_the_llm_is_back(make_pipeline, monkeypatch):
+    llm = FlakyLLM(category="Groceries", confidence=0.95)
+    p = make_pipeline(llm)
+    for i in range(3):
+        assert p.add_manual(unknown_shop(i))["status"] == "pending_review"
+    assert len(p.pending_reviews()) == 3
+
+    # LLM still off: nothing changes, nothing is lost
+    monkeypatch.setattr(p, "check_llm", lambda: (False, "Ollama is not running"))
+    assert p.retry_reviews(progress=lambda *_: None) == {"llm_error": 1}
+    assert len(p.pending_reviews()) == 3
+
+    # LLM on: one item by hand, then all the rest
+    llm.up = True
+    monkeypatch.setattr(p, "check_llm", lambda: (True, "ok"))
+    first = p.pending_reviews()[0]["thread_id"]
+    assert p.retry_review(first)["status"] == "stored"
+    assert len(p.pending_reviews()) == 2
+    assert p.retry_reviews(progress=lambda *_: None) == {"stored": 2}
+    assert p.pending_reviews() == []
+    df = p.store.transactions_df()
+    assert set(df["category"]) == {"Groceries"} and set(df["category_source"]) == {"llm"}
+
+
+def test_retry_keeps_unsure_items_in_review_with_the_new_suggestion(make_pipeline, monkeypatch):
+    llm = FlakyLLM(category="Shopping", confidence=0.4)       # LLM answers, but is not sure
+    p = make_pipeline(llm)
+    p.add_manual(unknown_shop(0))
+    llm.up = True
+    monkeypatch.setattr(p, "check_llm", lambda: (True, "ok"))
+    assert p.retry_reviews(progress=lambda *_: None) == {"still_in_review": 1}
+    item = p.pending_reviews()[0]
+    assert item["suggested_category"] == "Shopping" and item["reason"] == "fake"
+    # the user can still answer it normally afterwards
+    assert p.resolve_review(item["thread_id"], category="Groceries")["status"] == "stored"
+    assert p.pending_reviews() == []
+
+
+def test_retry_stops_when_the_llm_keeps_failing(make_pipeline, monkeypatch):
+    llm = FlakyLLM(category="Groceries", confidence=0.95)
+    p = make_pipeline(llm)
+    for i in range(5):
+        p.add_manual(unknown_shop(i))
+    monkeypatch.setattr(p, "check_llm", lambda: (True, "ok"))   # health check passes, calls fail
+    notes = []
+    counts = p.retry_reviews(progress=notes.append, max_llm_failures=2)
+    assert counts == {"llm_error": 2} and "Stopped" in notes[0]
+    assert len(p.pending_reviews()) == 5                        # all still there
+    assert "kept the earlier suggestion" in p.pending_reviews()[-1]["reason"]

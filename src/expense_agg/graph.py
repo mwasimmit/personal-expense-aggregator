@@ -52,6 +52,8 @@ class PipelineState(TypedDict, total=False):
     extracted: dict | None    # raw fields before validation
     parse_method: str | None  # regex | llm | manual
     force_review: bool        # set when an LLM answer failed a grounding check
+    retry: bool               # the user asked to categorize a review item again (LLM back on)
+    llm_failed: bool          # the last categorize step could not reach the LLM
     transaction: dict | None  # validated Transaction (JSON-safe)
     txn_id: str | None
     # ---- outcome
@@ -179,6 +181,8 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
     def categorize(state: PipelineState) -> dict:
         txn = dict(state["transaction"])
         categories = store.list_categories()
+        if state.get("retry"):
+            return recategorize(txn, categories, state.get("text"))
         if txn.get("category"):  # chosen by the user in the manual form
             guess = cat.Guess(txn["category"], 1.0, "user", "chosen by you")
         else:
@@ -194,8 +198,30 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
                     guess.reason = f"LLM unavailable ({type(exc).__name__})"
         txn.update(category=guess.category, category_confidence=round(guess.confidence, 2),
                    category_source=guess.source, category_reason=guess.reason)
-        return {"transaction": txn,
+        return {"transaction": txn, "llm_failed": guess.reason.startswith("LLM unavailable"),
                 "trace": [f"categorize: {guess.category} via {guess.source} ({guess.confidence:.2f})"]}
+
+    def recategorize(txn: dict, categories: list[dict], text: str | None) -> dict:
+        """A review item sent back by the user: your rules, memory and own accounts
+        first (added since?), then straight to the LLM - not the keyword guess that
+        sent it to review. If the LLM still fails, the old suggestion stays."""
+        guess = (cat.from_user_rules(txn, categories, store.list_rules(), text)
+                 or cat.from_memory(txn, store.recall)
+                 or cat.from_own_accounts(txn, categories, cfg.own_accounts))
+        failed = False
+        if guess is None:
+            try:
+                r = llm.categorize(txn, cat.llm_choices(categories, txn["direction"]), store.memory_examples())
+                guess = cat.Guess(r["category"], r["confidence"], "llm", r.get("reason", ""))
+            except Exception as exc:
+                failed = True
+                txn["category_reason"] = f"LLM unavailable ({type(exc).__name__}); kept the earlier suggestion"
+        if guess is not None:
+            txn.update(category=guess.category, category_confidence=round(guess.confidence, 2),
+                       category_source=guess.source, category_reason=guess.reason)
+        return {"transaction": txn, "retry": False, "llm_failed": failed,
+                "trace": [f"categorize (retry): {txn['category']} via {txn.get('category_source')}"
+                          + (" - LLM failed" if failed else "")]}
 
     def human_review(state: PipelineState) -> dict:
         txn = state["transaction"]
@@ -209,6 +235,8 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
         })
         if decision.get("discard"):
             return {"status": "discarded", "trace": ["human_review: discarded by user"]}
+        if decision.get("retry"):
+            return {"retry": True, "trace": ["human_review: categorize again"]}
         txn = dict(txn)
         txn.update(category=decision["category"], category_source="user",
                    category_confidence=1.0, category_reason="confirmed by you")
@@ -254,7 +282,9 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
         return "store" if confident and not state.get("force_review") else "human_review"
 
     def route_after_review(state: PipelineState) -> str:
-        return END if state.get("status") == "discarded" else "store"
+        if state.get("status") == "discarded":
+            return END
+        return "categorize" if state.get("retry") else "store"
 
     # -------------------------------------------------------------- graph
     g = StateGraph(PipelineState)
@@ -272,7 +302,7 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
     g.add_conditional_edges("validate", route_after_validate, ["dedupe", END])
     g.add_conditional_edges("dedupe", route_after_dedupe, ["categorize", END])
     g.add_conditional_edges("categorize", route_after_categorize, ["store", "human_review"])
-    g.add_conditional_edges("human_review", route_after_review, ["store", END])
+    g.add_conditional_edges("human_review", route_after_review, ["store", "categorize", END])
     g.add_edge("store", "learn")
     g.add_edge("learn", END)
     return g.compile(checkpointer=checkpointer)
