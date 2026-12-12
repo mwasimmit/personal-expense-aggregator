@@ -104,14 +104,14 @@ def doctor(skip_llm: bool = typer.Option(False, help="Do not send a test prompt 
 @app.command()
 def fetch(since: Optional[str] = typer.Option(None, help="Read emails since YYYY-MM-DD (default: since last run)."),
           reimport: bool = typer.Option(False, "--reimport",
-                                        help="Delete transactions imported from email and read all bank emails again "
-                                             "(after an app update fixes parsing). Manual entries and your category "
-                                             "choices are kept."),
+                                        help="Delete transactions imported from email and read all bank emails again, "
+                                             "of any date (after an app update fixes parsing). Manual entries and "
+                                             "your category choices are kept."),
           all_batches: bool = typer.Option(True, "--all/--one-batch",
                                            help="Keep going until no emails are waiting (default) or stop after "
                                                 "one batch of email.max_per_run.")):
     """Fetch new bank alert emails and process them."""
-    from .email_client import fetch_all, fetch_and_process
+    from .email_client import ALL_DATES, fetch_all, fetch_and_process
 
     p = _pipeline()
     if not p.cfg.email.enabled:
@@ -121,10 +121,11 @@ def fetch(since: Optional[str] = typer.Option(None, help="Read emails since YYYY
         if not typer.confirm("Delete all transactions imported from email and read the emails again?", default=False):
             raise typer.Exit(0)
         console.print(f"Deleted {p.store.forget_email_imports()} email transactions. Reading emails again...")
-    if all_batches and not since:
-        _fetch_summary(p, fetch_all(p, progress=console.print))
+    start = date.fromisoformat(since) if since else (ALL_DATES if reimport else None)
+    if all_batches:
+        _fetch_summary(p, fetch_all(p, progress=console.print, since=start))
         return
-    counts = fetch_and_process(p, date.fromisoformat(since) if since else None, progress=console.print)
+    counts = fetch_and_process(p, start, progress=console.print)
     _fetch_summary(p, counts)
 
 

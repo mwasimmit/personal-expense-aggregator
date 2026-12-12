@@ -238,3 +238,23 @@ def test_fetch_all_reads_every_batch_and_reimport_starts_over(make_pipeline, mon
     assert p.store.forget_email_imports() == 3
     assert len(p.store.transactions_df()) == 1                 # the manual entry is kept
     assert email_client.fetch_all(p, progress=lambda *_: None) == {"stored": 3}
+
+
+def test_reimport_reads_every_date_whatever_the_first_run_setting(make_pipeline, monkeypatch):
+    """A 30-day first-run setting made 'Re-import all bank emails' read only the last month."""
+    from expense_agg.email_client import ALL_DATES, fetch_all
+    p = make_pipeline(FakeLLM(read_hbl))
+    p.cfg.email.senders, p.cfg.email.initial_lookback_days = ["hbl.com"], 30
+    seen = []
+
+    def fake_fetch(cfg, since, skip=None, stats=None):
+        seen.append(since)
+        stats.update(folder="INBOX", found=2, new=3 - len(seen), left=1 if len(seen) == 1 else 0)
+        n = len(seen) - 1
+        return iter([FetchedEmail(message_id=f"<r{n}>", sender="alerts@hbl.com", subject="s", received="",
+                                  text=HBL[n])])
+    monkeypatch.setattr(email_client, "fetch_messages", fake_fetch)
+    monkeypatch.setattr(p, "check_llm", lambda: (True, "ok"))
+    p.store.forget_email_imports()
+    fetch_all(p, progress=lambda *_: None, since=ALL_DATES)
+    assert seen == [ALL_DATES, ALL_DATES]       # the second batch continues from the same date

@@ -286,19 +286,29 @@ def fetch_and_process(pipeline, since: date | None = None, progress=print,
     return counts
 
 
-def fetch_all(pipeline, progress=print, max_batches: int = 50) -> dict[str, int]:
+# "Every email": earlier than any bank alert, so a re-import never depends on
+# the first-run lookback setting.
+ALL_DATES = date(1990, 1, 1)
+
+
+def fetch_all(pipeline, progress=print, max_batches: int = 50, since: date | None = None) -> dict[str, int]:
     """Run fetch_and_process repeatedly until no emails are waiting.
 
     One run reads at most ``email.max_per_run`` emails (oldest first); a first
-    import of years of alerts needs several. Stops early when the LLM fails, so
-    a broken Ollama does not loop.
+    import of years of alerts needs several. ``since`` applies to the first
+    batch; later batches continue from it (it is remembered as the retry date).
+    Stops early when the LLM fails, so a broken Ollama does not loop.
     """
     total: dict[str, int] = {}
-    for _ in range(max_batches):
-        batch = fetch_and_process(pipeline, progress=progress, suggest_profiles=False)
+    for n in range(max_batches):
+        batch = fetch_and_process(pipeline, since=since if n == 0 else None, progress=progress,
+                                  suggest_profiles=False)
         for key, value in batch.items():
             total[key] = total.get(key, 0) + value
         waiting = bool(pipeline.store.get_setting("retry_since_date"))
+        if waiting and batch.get("llm_error"):
+            progress("Stopped early because the LLM failed on some emails. Check Ollama, then run "
+                     "'Fetch new emails now' to continue with the emails still waiting.")
         if not batch or not waiting or batch.get("llm_error"):
             break
     if pipeline.check_llm()[0]:
