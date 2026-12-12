@@ -560,13 +560,15 @@ def settings():
         job_panel(("email_fetch", "email_reimport"))
         with st.expander("Re-import all bank emails"):
             st.caption("Use this after an app update improves how emails are read. It deletes the transactions "
-                       "imported from email and reads every bank email again. Manual entries, imported files and "
-                       "your category choices are kept.")
+                       "imported from email and reads every bank email in your mailbox again, of any date (the "
+                       "'first run' days above do not apply). Manual entries, imported files and your category "
+                       "choices are kept. Years of alerts can take a while: new merchants need the LLM.")
             sure = st.checkbox("I understand: email transactions are deleted and imported again")
             if st.button("Re-import now", disabled=not (sure and cfg.email.enabled) or busy):
                 def reimport(job, p):
+                    from expense_agg.email_client import ALL_DATES
                     job.write(f"Deleted {p.store.forget_email_imports()} email transactions.")
-                    return fetch_all(p, progress=job.write)
+                    return fetch_all(p, progress=job.write, since=ALL_DATES)
                 start_job("email_reimport", "Email re-import", reimport)
 
     with t_model:
