@@ -149,6 +149,14 @@ expense-agg fetch
 If something needs your review, `fetch` tells you. You can answer in the
 terminal with `expense-agg review`.
 
+**Was the LLM off when the messages came in?** Everything it could not
+categorize lands in Review. Start Ollama, open the **Review** page and click
+**Ask the LLM again** (all items, or only those the LLM could not reach), or
+**Ask LLM** on a single item. Items the LLM is now sure about are stored; the
+rest stay with its new suggestion. Your rules and remembered merchants are used
+first. In the terminal: `expense-agg review --retry`. This also helps after
+switching to a better model.
+
 **What `fetch` does for you:**
 
 * **Checks Ollama first.** If Ollama is not running, known-bank emails are
@@ -189,7 +197,7 @@ All commands: `expense-agg --help`.
 | `doctor [--email] [--skip-llm]` | Check everything |
 | `fetch [--since YYYY-MM-DD] [--reimport]` | Read new bank emails (`--since`: also older ones from that date; `--reimport`: read all again, any date, after an update) |
 | `watch --every 15` | Fetch every 15 minutes until stopped |
-| `review` | Answer the review queue in the terminal |
+| `review [--retry]` | Answer the review queue in the terminal (`--retry`: let the LLM try them again first) |
 | `add 850 "Corner Cafe" --category "Food & Dining"` | Add a transaction |
 | `parse alert.txt` | Process one saved email/SMS text file |
 | `import statement.csv` | Import a CSV/Excel file |
