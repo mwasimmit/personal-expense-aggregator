@@ -134,3 +134,72 @@ def test_recheck_transfers_refiles_only_automatic_choices():
     assert got == {"own_as_other": "Transfers", "person_as_transfer": "Other", "card_as_transfer": "Other",
                    "own_ok": "Transfers", "user_choice": "Transfers", "remembered": "Transfers"}
     assert cat.recheck_transfers(store, OWN) == []
+
+
+# ------------------------------------------------------------ your rules
+SCHOOL = "PKR 18,500.00 is Debited from your account xxx1234\nMode : 1BILL INVOICES 1004500123456\nTransaction Date : 05-Nov-2026"
+POWER = "PKR 6,200.00 is Debited from your account xxx1234\nMode : 1BILL INVOICES 2207700987654\nTransaction Date : 07-Nov-2026"
+
+
+def bill(**kw):
+    return {"merchant": "1BILL INVOICES", "mode": "Bill Payment", "direction": "debit", "description": None, **kw}
+
+
+def test_rule_matching_words_regex_and_direction():
+    assert cat.check_rule("", False) and cat.check_rule("(", True) and cat.check_rule(" , ", False)
+    assert cat.check_rule("1BILL, 10045", False) is None
+    words = {"contains": "1bill, 10045", "is_regex": False, "direction": None, "category": "Education"}
+    assert cat.rule_matches(words, bill(), SCHOOL)
+    assert not cat.rule_matches(words, bill(), POWER)
+    assert not cat.rule_matches({**words, "direction": "credit"}, bill(), SCHOOL)
+    regex = {**words, "contains": r"1BILL INVOICES 10045\d+", "is_regex": True}
+    assert cat.rule_matches(regex, bill(), SCHOOL) and not cat.rule_matches(regex, bill(), POWER)
+    assert "contains '1bill' + '10045'" in cat.describe_rule(words)
+
+
+def test_rules_beat_memory_only_where_they_match():
+    store = Store()
+    cats = store.list_categories()
+    store.remember("1bill invoices", "Bills & Utilities")
+    rules = [{"contains": "1BILL, 10045", "is_regex": False, "direction": None, "category": "Education"}]
+    school = cat.categorize_without_llm(bill(), cats, [], store.recall, rules=rules, text=SCHOOL)
+    power = cat.categorize_without_llm(bill(), cats, [], store.recall, rules=rules, text=POWER)
+    assert (school.category, school.source, school.confidence) == ("Education", "rule", 1.0)
+    assert power.category == "Bills & Utilities" and power.source == "memory"
+
+
+def test_pipeline_keeps_alert_text_and_applies_rules(make_pipeline):
+    p = make_pipeline()
+    p.store.remember("1bill invoices", "Bills & Utilities")
+    p.store.add_rule("1BILL, 10045", "Education")
+    school = p.process_text(SCHOOL, sender="alerts@meezanbank.com", source_id="m1")
+    power = p.process_text(POWER, sender="alerts@meezanbank.com", source_id="m2")
+    assert school["transaction"]["category"] == "Education"
+    assert power["transaction"]["category"] == "Bills & Utilities"
+    assert "1004500123456" in p.store.get_transaction(school["txn_id"])["source_text"]
+
+
+def test_apply_rules_to_old_transactions():
+    from expense_agg.models import Transaction
+    store = Store()
+    ids = {}
+    for key, text, cat_now, src in [("school", SCHOOL, "Bills & Utilities", "memory"),
+                                    ("power", POWER, "Bills & Utilities", "memory"),
+                                    ("old", None, "Bills & Utilities", "memory")]:
+        t = Transaction.model_validate({"txn_date": "2026-11-05", "amount": len(ids) + 1, "direction": "debit",
+                                        "merchant": "1BILL INVOICES", "mode": "Bill Payment", "origin": "email",
+                                        "source_id": key, "source_text": text})
+        ids[key] = store.insert_transaction(t)
+        store.update_transaction(ids[key], category=cat_now, category_source=src)
+    assert cat.apply_user_rules(store) == []                     # no rules yet
+    store.add_rule("1BILL, 10045", "Education")
+    preview = cat.apply_user_rules(store)
+    assert [c["id"] for c in preview] == [ids["school"]]       # the old row has no alert text to match
+    assert store.get_transaction(ids["school"])["category"] == "Bills & Utilities"   # preview only
+    cat.apply_user_rules(store, apply_ids=[ids["school"]])
+    got = store.get_transaction(ids["school"])
+    assert (got["category"], got["category_source"]) == ("Education", "rule")
+    assert store.get_transaction(ids["power"])["category"] == "Bills & Utilities"
+    assert cat.apply_user_rules(store) == []
+    # re-filing transfers leaves rule-filed rows alone
+    assert cat.recheck_transfers(store, ["M.ALI"]) == []

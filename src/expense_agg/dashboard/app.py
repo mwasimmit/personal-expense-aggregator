@@ -286,6 +286,8 @@ def transactions():
     )
     c1, c2, c3, _ = st.columns([1, 1, 1, 3])
     if c1.button("Save changes", type="primary"):
+        from expense_agg.categorize import rule_matches
+        rules = P.store.list_rules()
         changed = 0
         before = table.set_index("id")
         for _, row in edited.iterrows():
@@ -298,7 +300,12 @@ def transactions():
             if row["category"] != old["category"]:
                 updates.update(category=row["category"], category_source="user", category_confidence=1.0,
                                category_reason="changed by you")
-                P.store.remember(merchant_key(row["merchant"], row["mode"]), row["category"])
+                # Remember the merchant for next time - unless one of your rules covers this
+                # row: then the rule decides, and e.g. one school-fee 1BILL payment must not
+                # teach the app that every 1BILL payment is Education.
+                stored = P.store.get_transaction(row["id"]) or {}
+                if not any(rule_matches(r, stored) for r in rules):
+                    P.store.remember(merchant_key(row["merchant"], row["mode"]), row["category"])
             if (row["merchant"] or None) != (old["merchant"] or None):
                 updates["merchant"] = row["merchant"]
             if (row["notes"] or None) != (old["notes"] or None):
@@ -637,6 +644,7 @@ def settings():
             st.session_state["cats_saved"] = "Categories saved" + (": " + "; ".join(p for p in parts if p) if any(parts) else ".")
             st.session_state.pop("cat_editor", None)
             st.rerun()
+        rules_section()
         own_accounts_section(cfg)
 
     with t_prof:
@@ -772,6 +780,69 @@ def add_account_section() -> None:
         if c2.button("Discard"):
             st.session_state.pop("account_draft")
             st.rerun()
+
+
+def rules_section() -> None:
+    """The user's own category rules: 'alert contains X -> category Y'."""
+    from expense_agg.categorize import apply_user_rules, check_rule, describe_rule
+
+    st.subheader("Your rules")
+    st.caption("Rules decide a category from the text of the alert, before anything the app learned. Use them "
+               "when one merchant means different things, e.g. *1BILL INVOICES* for school fees and for "
+               "electricity: a rule on the school's consumer number or name sends only those to Education.")
+    if note := st.session_state.pop("rules_note", None):
+        st.success(note)
+    rules = P.store.list_rules()
+    for rule in rules:
+        c1, c2 = st.columns([6, 1], vertical_alignment="center")
+        c1.markdown(f"- {describe_rule(rule)}")
+        if c2.button("Delete", key=f"del_rule_{rule['id']}"):
+            P.store.delete_rule(rule["id"])
+            st.session_state["rules_note"] = "Rule deleted. Transactions it filed keep their category."
+            st.rerun()
+    with st.form("add_rule", clear_on_submit=True):
+        c1, c2, c3 = st.columns([3, 1, 2])
+        contains = c1.text_input("When the alert contains", placeholder="e.g. 1BILL, 10045",
+                                 help="Words or numbers from the alert, separated by commas: ALL must appear "
+                                      "(capitals don't matter). Example: '1BILL, 10045' matches 1BILL payments "
+                                      "whose consumer number contains 10045.")
+        direction = c2.selectbox("Money", ["any", "debit", "credit"],
+                                 format_func={"any": "in or out", "debit": "out", "credit": "in"}.get)
+        category = c3.selectbox("Category", P.store.category_names())
+        is_regex = st.checkbox("Advanced: the text is a regular expression")
+        if st.form_submit_button("Add rule", type="primary"):
+            if problem := check_rule(contains, is_regex):
+                st.error(problem)
+            else:
+                P.store.add_rule(contains, category, None if direction == "any" else direction, is_regex)
+                st.session_state["rules_note"] = "Rule added. New alerts follow it from now on."
+                st.rerun()
+    changes = apply_user_rules(P.store)
+    if not changes:
+        if rules:
+            st.caption("Your stored transactions already follow your rules.")
+        return
+    st.write(f"**{len(changes)} stored transaction(s) match your rules but have another category.** "
+             "Untick any you want to keep as they are.")
+    view = pd.DataFrame(changes)
+    view.insert(0, "change", True)
+    edited = st.data_editor(
+        view, hide_index=True, width="stretch", key="rule_changes",
+        disabled=[c for c in view.columns if c != "change"],
+        column_config={"id": None, "change": st.column_config.CheckboxColumn("Change"),
+                       "date": st.column_config.DateColumn("Date", format="DD MMM YYYY"),
+                       "amount": st.column_config.NumberColumn(f"Amount ({CUR})", format="%,.2f"),
+                       "direction": "Type", "merchant": "Merchant", "from": "Now", "to": "Will be",
+                       "set_by": "Set by", "why": "Rule"})
+    ids = edited.loc[edited["change"], "id"].tolist()
+    if st.button(f"Apply rules to {len(ids)} transaction(s)", disabled=not ids):
+        apply_user_rules(P.store, apply_ids=ids)
+        st.session_state["rules_note"] = f"Re-filed {len(ids)} transaction(s) by your rules."
+        st.session_state.pop("rule_changes", None)
+        st.rerun()
+    st.caption("Only text the app kept can be matched. Email transactions imported before this update kept just "
+               "the merchant and mode: run Settings -> Email -> Re-import all bank emails once so rules can see "
+               "the full alert (e.g. a consumer number).")
 
 
 def own_accounts_section(cfg) -> None:

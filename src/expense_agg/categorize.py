@@ -104,11 +104,91 @@ def llm_choices(categories: list[dict], direction: str) -> list[dict]:
     return [c for c in allowed_categories(categories, direction) if c["kind"] != "transfer"]
 
 
-def categorize_without_llm(txn: dict, categories: list[dict], own_accounts: list[str], recall) -> Guess | None:
-    """Memory, then your own accounts, then keyword rules."""
-    return (from_memory(txn, recall)
+# ------------------------------------------------------------ your rules
+def rule_text(txn: dict, text: str | None = None) -> str:
+    """Everything a rule may look at: the original alert plus the cleaned fields."""
+    parts = [text or txn.get("source_text"), txn.get("merchant"), txn.get("description"),
+             txn.get("mode"), txn.get("reference")]
+    return "\n".join(str(p) for p in parts if p and str(p) != "nan")
+
+
+def check_rule(contains: str, is_regex: bool) -> str | None:
+    """A problem with a rule's text, or None if it is fine."""
+    if not contains.strip():
+        return "Enter the text the alert must contain."
+    if is_regex:
+        try:
+            re.compile(contains)
+        except re.error as exc:
+            return f"Not a valid regular expression: {exc}"
+    elif not [p for p in contains.split(",") if p.strip()]:
+        return "Enter at least one word or phrase."
+    return None
+
+
+def rule_matches(rule: dict, txn: dict, text: str | None = None) -> bool:
+    if rule.get("direction") and txn.get("direction") != rule["direction"]:
+        return False
+    hay = rule_text(txn, text)
+    if rule.get("is_regex"):
+        try:
+            return re.search(rule["contains"], hay, re.IGNORECASE) is not None
+        except re.error:
+            return False
+    phrases = [p.strip().lower() for p in rule["contains"].split(",") if p.strip()]
+    low = hay.lower()
+    return bool(phrases) and all(p in low for p in phrases)
+
+
+def describe_rule(rule: dict) -> str:
+    what = f"matches /{rule['contains']}/" if rule.get("is_regex") else \
+        "contains " + " + ".join(f"'{p.strip()}'" for p in rule["contains"].split(",") if p.strip())
+    way = {"debit": " (money out)", "credit": " (money in)"}.get(rule.get("direction") or "", "")
+    return f"{what}{way} -> {rule['category']}"
+
+
+def from_user_rules(txn: dict, categories: list[dict], rules: list[dict], text: str | None = None) -> Guess | None:
+    """The first of your rules that matches (oldest first) wins."""
+    allowed = {c["name"] for c in allowed_categories(categories, txn["direction"])}
+    for rule in rules or []:
+        if rule["category"] in allowed and rule_matches(rule, txn, text):
+            return Guess(rule["category"], 1.0, "rule", f"your rule: {describe_rule(rule)}")
+    return None
+
+
+def categorize_without_llm(txn: dict, categories: list[dict], own_accounts: list[str], recall,
+                           rules: list[dict] | None = None, text: str | None = None) -> Guess | None:
+    """Your rules, then memory, then your own accounts, then keyword rules."""
+    return (from_user_rules(txn, categories, rules or [], text)
+            or from_memory(txn, recall)
             or from_own_accounts(txn, categories, own_accounts)
             or from_rules(txn, categories, transfers=not own_accounts))
+
+
+def apply_user_rules(store, apply_ids: list[str] | None = None) -> list[dict]:
+    """Stored transactions whose category one of your rules would change.
+    With ``apply_ids``, those rows are re-filed by the rule."""
+    categories = store.list_categories()
+    rules = store.list_rules()
+    if not rules:
+        return []
+    df = store.transactions_df()
+    changes = []
+    for row in ([] if df.empty else df.to_dict("records")):
+        txn = {k: row.get(k) for k in ("merchant", "description", "mode", "reference", "direction", "source_text")}
+        guess = from_user_rules(txn, categories, rules)
+        if guess is None or guess.category == row.get("category"):
+            continue
+        changes.append({"id": row["id"], "date": row["txn_date"], "direction": row["direction"],
+                        "amount": row["amount"], "merchant": row.get("merchant"), "from": row.get("category"),
+                        "to": guess.category, "set_by": row.get("category_source"), "why": guess.reason})
+    if apply_ids is not None:
+        wanted = set(apply_ids)
+        for c in changes:
+            if c["id"] in wanted:
+                store.update_transaction(c["id"], category=c["to"], category_source="rule",
+                                         category_confidence=1.0, category_reason=c["why"])
+    return changes
 
 
 def fallback(txn: dict, categories: list[dict]) -> Guess:
@@ -139,6 +219,8 @@ def recheck_transfers(store, own_accounts: list[str], apply: bool = False) -> li
     for row in df.to_dict("records"):
         if row.get("category_source") not in ("rule", "llm", "default"):
             continue
+        if str(row.get("category_reason") or "").startswith("your rule"):
+            continue  # filed by one of your own rules: leave it
         txn = {k: row.get(k) for k in ("merchant", "mode", "description", "direction")}
         current = row.get("category")
         guess = None

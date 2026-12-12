@@ -268,6 +268,17 @@ schtasks /Create /TN "ExpenseAggFetch" /SC MINUTE /MO 30 /TR "\"C:\code\personal
   mode.
 * **Set a monthly budget.** Budget bars appear on the Overview page.
 * **Write a good description.** It is what the LLM reads when it has to guess.
+* **Add your own rules** under *Your rules*, when one merchant means different
+  things. Example: school fees and electricity are both paid through
+  *1BILL INVOICES*. A rule "alert contains `1BILL, 10045` → Education" (where
+  10045 is the start of the school's consumer number) files only those
+  payments as Education; other 1BILL payments keep their category. All the
+  comma-separated words must appear; capitals don't matter. You can limit a
+  rule to money out or in, or use a regular expression. Rules come before
+  everything the app learned. After adding one, the page lists stored
+  transactions it would change: untick any to keep, then **Apply**.
+  Email transactions imported before rules existed kept only the merchant;
+  run *Re-import all bank emails* once so rules can see the full alert.
 * **List your own accounts** under *Your own accounts*: the names your bank
   shows when you send money to your own wallet or another account of yours,
   e.g. `M.ALI` (one per line; dots and spaces don't matter). Money sent to
