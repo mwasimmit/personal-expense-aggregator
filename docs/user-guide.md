@@ -178,18 +178,37 @@ switching to a better model.
 
 ### Adding another bank or a wallet (JazzCash, EasyPaisa...)
 
-Settings → Bank profiles → **Add a bank or wallet**:
+Settings → Bank profiles → **Parser workshop**. A parser (bank profile) reads
+one bank's or wallet's alerts in a fraction of a second, without the local model.
 
-1. Give it a name (e.g. *JazzCash*) and choose whether its alerts come by
-   **Email** or **SMS**. For both, add it twice: once for each.
+1. **Start from** *New bank or wallet*. Give it a name (e.g. *JazzCash*) and
+   choose whether its alerts come by **Email** or **SMS**. For both, make two
+   parsers: one for each.
 2. **Sender**: for email, the From address of its alerts (it is added to
    the senders the app reads); for SMS, the sender exactly as it appears in
    your SMS export (e.g. `8558`).
-3. Paste 2-5 real alerts, with a line containing `---` between them. Mix
-   money out and money in; each should contain the amount and a date.
-4. Click **Draft and test profile**. The LLM reads each sample once, then the
-   app works out the format and shows what it reads from every sample.
-   Check the amounts, money in/out, dates and names, then **Save profile**.
+3. Paste 2-10 real alerts, with a line containing `---` between them. Include
+   each kind you get: money out, money in, bill, top-up, fee, and one that
+   shows the balance if your alerts do. Each should contain the amount.
+4. Click **Draft parser**. The local model reads each sample once, then the
+   app works out the format. Then check it in four tabs:
+   - **What it read**: amount, money in/out, date, merchant and **balance after**
+     for every sample, and the problem when one can't be read.
+   - **How it reads**: each field in plain words, with the pattern (regular
+     expression) or the `Label :` it uses.
+   - **Edit**: change the samples or the parser's YAML, then **Test again**.
+   - **Test on real messages**: SMS: upload your SMS export and pick the
+     sender. Email: read that sender's mail from the last N days (read-only).
+     You see how many were read, failed, skipped (OTPs, no amount) or not
+     recognised, the time per message, and each failed message. Nothing is saved.
+5. **Save parser**.
+
+To check or change a parser you already have, choose *A saved parser* and
+**Open**. Saving a built-in parser (Meezan) keeps your own copy, which is used
+instead of the built-in one.
+
+After an import or fetch, the result says how many messages a parser read and
+how many went to the local model.
 
 From then on those alerts are read instantly without the LLM: fetch email as
 usual, or import the wallet's SMS on the Import page. A profile you no longer

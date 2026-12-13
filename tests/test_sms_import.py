@@ -43,7 +43,7 @@ def test_sms_are_read_dated_by_arrival_and_never_imported_twice(make_pipeline):
     p = make_pipeline(llm)
     cols = detect_message_columns(list(SMS.columns))
     counts = import_messages(p, SMS, cols, contacts={"8079"})
-    assert counts == {"stored": 2, "skipped_no_amount": 1}     # the OTP never reaches the LLM
+    assert counts == {"stored": 2, "skipped_no_amount": 1, "read_by_model": 2}     # the OTP never reaches the LLM
     df = p.store.transactions_df().sort_values("txn_date")
     assert list(df["txn_date"].astype(str)) == ["2026-11-26", "2026-11-27"]   # from DateTime
     assert df.iloc[0]["txn_time"][:5] == "17:15"
@@ -56,7 +56,7 @@ def test_same_transaction_by_email_and_sms_is_stored_once(make_pipeline):
     assert p.process_text(fixture_text("meezan_debit_card.txt"))["status"] == "stored"   # PKR 1,650 at 17:15
     sms = SMS.iloc[[0]]
     counts = import_messages(p, sms, detect_message_columns(list(sms.columns)))
-    assert counts == {"duplicate": 1}
+    assert counts == {"duplicate": 1, "read_by_model": 1}
     assert len(p.store.transactions_df()) == 1
 
 
@@ -164,7 +164,7 @@ def test_import_counts_each_skip_reason_and_never_calls_the_llm_for_noise(make_p
     assert senders.loc["MEEZAN", "to_read"] == 1 and senders.loc["MEEZAN", "with_amount"] == 6
     llm = FakeLLM(read_sms, category="Shopping", confidence=0.95)
     counts = import_messages(make_pipeline(llm), df, cols, {"MEEZAN"})
-    assert counts == {"stored": 1, **{f"skipped_{k}": 1 for k in NOISE}}
+    assert counts == {"stored": 1, "read_by_model": 1, **{f"skipped_{k}": 1 for k in NOISE}}
 
 
 def test_old_sms_copies_of_email_transactions_are_found_and_removed(make_pipeline):

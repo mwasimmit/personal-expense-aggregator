@@ -242,6 +242,14 @@ def _received(value, dayfirst: bool) -> str | None:
         return None
 
 
+def count_reader(counts: dict[str, int], result: dict) -> None:
+    """Count who read a message: a parser ('read_by_parser') or the local model ('read_by_model')."""
+    method = result.get("parse_method")
+    if method in ("regex", "llm"):
+        key = "read_by_parser" if method == "regex" else "read_by_model"
+        counts[key] = counts.get(key, 0) + 1
+
+
 def import_messages(pipeline, df: pd.DataFrame, cols: dict[str, str], contacts: set[str] | None = None,
                     dayfirst: bool = True, progress: Callable[[int, int, str], None] | None = None,
                     learn_every: int = 5, on_suggestion: Callable[[list[dict]], bool] | None = None
@@ -281,6 +289,7 @@ def import_messages(pipeline, df: pd.DataFrame, cols: dict[str, str], contacts: 
                                        origin="sms", received_at=received)
         status = result.get("status", "unknown")
         counts[status] = counts.get(status, 0) + 1
+        count_reader(counts, result)
         if progress:
             progress(i + 1, len(rows), status)
         if result.get("parse_method") == "llm":
@@ -293,3 +302,21 @@ def import_messages(pipeline, df: pd.DataFrame, cols: dict[str, str], contacts: 
                     counts["stopped_for_profile"] = len(rows) - i - 1
                     break
     return counts
+
+
+def sender_messages(df: pd.DataFrame, cols: dict[str, str], contact: str,
+                    currency: str = "PKR") -> tuple[list[tuple[str, str]], dict[str, int]]:
+    """Messages from one contact as an import would read them: [(sender, text)], plus
+    {'<reason>': n} for those the quick check skips before any parser (OTP, no amount...)."""
+    wanted = _clean(contact).lower()
+    texts = df[cols["text"]].map(_clean)
+    contacts = _contacts(df, cols)
+    messages, skipped = [], {}
+    for who, text in zip(contacts, texts):
+        if who.lower() != wanted:
+            continue
+        if reason := skip_reason(text, currency):
+            skipped[reason] = skipped.get(reason, 0) + 1
+            continue
+        messages.append((f"sms:{who.lower()}", text))
+    return messages, skipped

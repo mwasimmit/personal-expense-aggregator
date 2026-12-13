@@ -48,8 +48,10 @@ The keys are described below.
 expense-agg profile test alert1.txt
 ```
 
-This prints exactly what the profile extracts. The dashboard has the same
-tester under Settings → Bank profiles.
+This prints exactly what the profile extracts. In the dashboard, the
+**Parser workshop** (Settings → Bank profiles) opens any profile, shows how
+each field is found, lets you edit the YAML and test it again, and runs it on
+your real SMS export or mailbox before you save.
 
 ## Reference
 
@@ -87,6 +89,10 @@ fields:                     # "Key : Value" lines; first key present wins
 date_regex: '\d{1,2}/\d{1,2}/\d{4}'   # group 0 = date text
 time_regex: '\b\d{1,2}:\d{2}\b'       # group 0 = time text
 merchant_regex: '(?i)\bat\s+(?P<merchant>[A-Z0-9][A-Za-z0-9&.\- ]{2,40}?)(?=\s+on\b|[.,]|$)'
+
+# Balance after the transaction, if the alert shows it (optional). Or use a
+# "Key : Value" line instead: fields: {balance: [Available Balance]}
+balance_regex: '(?i)\bavl\.?\s*bal(?:ance)?[\s:]*(?:Rs\.?|PKR)?\s*(?P<balance>\d[\d,]*(?:\.\d{1,2})?)'
 
 date_formats: ['%d-%b-%Y', '%d/%m/%Y']  # Python strptime formats, tried in order
 time_formats: ['%H:%M', '%I:%M %p']

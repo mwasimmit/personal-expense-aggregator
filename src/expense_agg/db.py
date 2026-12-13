@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     source_id           TEXT,
     notes               TEXT,
     source_text         TEXT,
+    balance_after       REAL,
     created_at          TEXT NOT NULL,
     updated_at          TEXT
 );
@@ -123,7 +124,7 @@ TXN_COLUMNS = [
     "id", "txn_date", "txn_time", "amount", "currency", "direction", "account", "mode",
     "merchant", "description", "reference", "bank", "category", "category_source",
     "category_confidence", "category_reason", "origin", "source_id", "notes",
-    "source_text", "created_at", "updated_at",
+    "source_text", "balance_after", "created_at", "updated_at",
 ]
 
 
@@ -147,6 +148,7 @@ class Store:
         for table, column in [  # columns added after the first release
             ("processed_messages", "attempts INTEGER NOT NULL DEFAULT 1"),
             ("transactions", "source_text TEXT"),  # the alert as received, for your category rules
+            ("transactions", "balance_after REAL"),  # balance the alert reports, if any
         ]:
             try:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")

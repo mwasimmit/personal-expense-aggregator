@@ -44,6 +44,8 @@ class Transaction(BaseModel):
     origin: Origin = "email"
     source_id: str | None = Field(None, description="Email Message-ID, import row hash...")
     notes: str | None = None
+    # The account balance the alert reports after this transaction, when it shows one.
+    balance_after: float | None = Field(None, description="Balance after this transaction, if the alert shows it")
     # The alert as received (email/SMS text), kept locally so your category rules
     # can match details the cleaned fields drop, such as a 1BILL consumer number.
     source_text: str | None = Field(None, max_length=20_000)
@@ -57,6 +59,13 @@ class Transaction(BaseModel):
     @classmethod
     def _round(cls, value: float) -> float:
         return round(float(value), 2)
+
+    @field_validator("balance_after", mode="before")
+    @classmethod
+    def _balance(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        return round(float(str(value).replace(",", "")), 2)
 
     def fingerprint(self) -> str:
         """Stable ID used to detect duplicates (same alert fetched twice, etc.)."""
