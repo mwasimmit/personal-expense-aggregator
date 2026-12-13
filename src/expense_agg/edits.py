@@ -1,0 +1,86 @@
+"""Saving the edits made in the dashboard's Transactions table.
+
+Kept apart from the Streamlit page so it can be tested: `plan_edits` works out what the
+edited table asks for, `apply_edits` writes it to the store.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+import pandas as pd
+
+from expense_agg.categorize import rule_matches
+from expense_agg.models import merchant_key
+
+
+@dataclass
+class EditPlan:
+    deletes: list[dict[str, Any]] = field(default_factory=list)  # rows ticked for deletion
+    updates: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> changed fields
+    recategorized: list[str] = field(default_factory=list)  # ids whose category changed
+
+    def __bool__(self) -> bool:
+        return bool(self.deletes or self.updates)
+
+
+def _blank(value: Any) -> Any:
+    return None if value is None or (isinstance(value, float) and pd.isna(value)) or value == "" else value
+
+
+def plan_edits(before: pd.DataFrame, edited: pd.DataFrame) -> EditPlan:
+    """Compare the table as shown (`before`) with the edited one. Both have an "id" column."""
+    plan = EditPlan()
+    old_rows = before.set_index("id")
+    for _, row in edited.iterrows():
+        old = old_rows.loc[row["id"]]
+        if bool(row.get("delete")):
+            plan.deletes.append({k: row.get(k) for k in ("id", "txn_date", "amount", "merchant", "category", "origin")})
+            continue
+        updates: dict[str, Any] = {}
+        if row["category"] != old["category"]:
+            updates.update(category=row["category"], category_source="user", category_confidence=1.0,
+                           category_reason="changed by you")
+            plan.recategorized.append(row["id"])
+        if _blank(row.get("merchant")) != _blank(old.get("merchant")):
+            updates["merchant"] = row["merchant"]
+        if _blank(row.get("notes")) != _blank(old.get("notes")):
+            updates["notes"] = _blank(row["notes"])
+        if updates:
+            plan.updates[row["id"]] = updates
+    return plan
+
+
+def apply_edits(store, plan: EditPlan, rows: pd.DataFrame | None = None) -> dict[str, int]:
+    """Write the plan to the store. Returns counts: deleted, changed, recategorized."""
+    rules = store.list_rules()
+    by_id = rows.set_index("id") if rows is not None else None
+    for d in plan.deletes:
+        store.delete_transaction(d["id"])
+    for txn_id, updates in plan.updates.items():
+        if "category" in updates:
+            # Remember the merchant for next time - unless one of your rules covers this row:
+            # then the rule decides, and e.g. one school-fee 1BILL payment must not teach the
+            # app that every 1BILL payment is Education.
+            stored = store.get_transaction(txn_id) or {}
+            if not any(rule_matches(r, stored) for r in rules):
+                merchant = updates.get("merchant", stored.get("merchant"))
+                mode = by_id.loc[txn_id, "mode"] if by_id is not None and "mode" in by_id else stored.get("mode")
+                store.remember(merchant_key(merchant, mode), updates["category"])
+        store.update_transaction(txn_id, **updates)
+    return {"deleted": len(plan.deletes), "changed": len(plan.updates), "recategorized": len(plan.recategorized)}
+
+
+def describe_saved(counts: dict[str, int]) -> str:
+    parts = []
+    if counts.get("changed"):
+        parts.append(f"{counts['changed']} transaction(s) changed")
+    if counts.get("deleted"):
+        parts.append(f"{counts['deleted']} deleted")
+    if not parts:
+        return "Nothing to save: no changes in the table."
+    text = "Saved: " + ", ".join(parts) + "."
+    if counts.get("recategorized"):
+        text += " Category changes are remembered for next time."
+    return text
