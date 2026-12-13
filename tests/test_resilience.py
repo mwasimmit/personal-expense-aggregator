@@ -103,7 +103,7 @@ def test_fetch_keeps_since_date_until_failures_succeed(make_pipeline, monkeypatc
     monkeypatch.setattr(p, "check_llm", lambda: (True, "ok"))
     second = fetch_and_process(p, progress=lambda *_: None, suggest_profiles=False)
     assert seen_since[1] == date(2026, 11, 1)        # searched from the old date again
-    assert second == {"stored": 1}
+    assert second == {"stored": 1, "read_by_model": 1}
     assert p.store.get_setting("retry_since_date") == ""
 
 
@@ -201,10 +201,10 @@ def test_fetch_uses_all_mail_and_works_through_a_backlog(make_pipeline, monkeypa
     monkeypatch.setattr(p, "check_llm", lambda: (True, "ok"))
     first = fetch_and_process(p, progress=lambda *_: None, suggest_profiles=False)
     assert imap.selected == '"[Gmail]/All Mail"'
-    assert first == {"stored": 2}
+    assert first == {"stored": 2, "read_by_model": 2}
     assert p.store.get_setting("retry_since_date")          # one email still waiting
     second = fetch_and_process(p, progress=lambda *_: None, suggest_profiles=False)
-    assert second == {"stored": 1}                           # the remaining one, not the same two again
+    assert second == {"stored": 1, "read_by_model": 1}                           # the remaining one, not the same two again
     assert p.store.get_setting("retry_since_date") == ""
 
 
@@ -233,11 +233,11 @@ def test_fetch_all_reads_every_batch_and_reimport_starts_over(make_pipeline, mon
     imap = FakeIMAP({str(i).encode(): HBL[i] for i in range(3)})
     monkeypatch.setattr(email_client, "connect", lambda cfg, password=None: imap)
     monkeypatch.setattr(p, "check_llm", lambda: (False, "skip profile suggestions"))
-    assert email_client.fetch_all(p, progress=lambda *_: None) == {"stored": 3}
+    assert email_client.fetch_all(p, progress=lambda *_: None) == {"stored": 3, "read_by_model": 3}
     p.add_manual({"amount": 500, "merchant": "Corner Cafe", "category": "Food & Dining", "txn_date": "2026-11-01"})
     assert p.store.forget_email_imports() == 3
     assert len(p.store.transactions_df()) == 1                 # the manual entry is kept
-    assert email_client.fetch_all(p, progress=lambda *_: None) == {"stored": 3}
+    assert email_client.fetch_all(p, progress=lambda *_: None) == {"stored": 3, "read_by_model": 3}
 
 
 def test_reimport_reads_every_date_whatever_the_first_run_setting(make_pipeline, monkeypatch):

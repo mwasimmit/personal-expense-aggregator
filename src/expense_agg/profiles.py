@@ -48,6 +48,9 @@ def direction_from_words(text: str) -> str | None:
 KEY_VALUE_LINE = re.compile(r"^\s*(?P<key>[A-Za-z][A-Za-z #/.()-]{1,40}?)\s*:\s*(?P<value>.*?)\s*$", re.MULTILINE)
 
 
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
 class ParseError(ValueError):
     """The email looked like this bank's alert but a required field was missing."""
 
@@ -78,6 +81,9 @@ class BankProfile(BaseModel):
     date_regex: str | None = None       # group 0 is the date text
     time_regex: str | None = None       # group 0 is the time text
     merchant_regex: str | None = None   # named group "merchant"
+    # Balance after the transaction ("Avl Bal Rs. 1,234.50"): named group "balance".
+    # A "Key : Value" line can be used instead: fields: {balance: [Available Balance]}.
+    balance_regex: str | None = None
     date_formats: list[str] = Field(default_factory=lambda: ["%d-%b-%Y"])
     time_formats: list[str] = Field(default_factory=lambda: ["%H:%M"])
     mode_labels: list[ModeLabel] = Field(default_factory=list)
@@ -140,6 +146,11 @@ class BankProfile(BaseModel):
             out["time"] = m.group(0)
         if "merchant" not in out and self.merchant_regex and (m := re.search(self.merchant_regex, text)):
             out["merchant"] = m.group("merchant").strip()
+        balance = out.pop("balance", None)
+        if balance is None and self.balance_regex and (m := re.search(self.balance_regex, text)):
+            balance = m.group("balance")
+        if balance is not None and (num := _NUMBER.search(str(balance))):
+            out["balance_after"] = float(num.group(0).replace(",", ""))
 
         if "date" not in out:
             raise ParseError("transaction date not found")

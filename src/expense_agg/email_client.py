@@ -235,6 +235,8 @@ def fetch_and_process(pipeline, since: date | None = None, progress=print,
     3. Afterwards, unknown senders with enough LLM-read samples get a drafted
        bank profile for the user to approve.
     """
+    from .importers import count_reader
+
     store = pipeline.store
     llm_ok, llm_msg = pipeline.check_llm()
     progress(f"LLM: {llm_msg}" if llm_ok else
@@ -261,6 +263,7 @@ def fetch_and_process(pipeline, since: date | None = None, progress=print,
                                        source_id=mail.message_id)
         status = result.get("status", "unknown")
         counts[status] = counts.get(status, 0) + 1
+        count_reader(counts, result)
         progress(f"{status:16} {mail.subject[:60]}")
 
     if "found" in stats:

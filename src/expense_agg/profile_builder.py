@@ -1,4 +1,4 @@
-﻿"""Profile builder agent: teach the app a new bank from a few sample emails.
+"""Profile builder agent: teach the app a new bank from a few sample emails.
 
 Two strategies, cheapest first:
 
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import operator
 import re
+import time
 from typing import Annotated, TypedDict
 
 import yaml
@@ -53,6 +54,20 @@ class ProfileDraft(BaseModel):
 SYSTEM = """You help configure a parser for bank transaction alert emails.
 Answer ONLY from the sample texts. Copy labels and words exactly as they appear
 (same spelling, without the colon). Use null when something is not present."""
+
+
+# "Avl Bal: Rs. 1,234.50", "New balance is PKR 500", "Available Balance Rs 2,000".
+BALANCE_REGEX = (r"(?i)\b(?:(?:avl|avail|available|new|current|remaining|total)\.?\s+)?bal(?:ance)?\b\.?"
+                 r"[\s:=]*(?:is\s+|of\s+)?[\s:=]*(?:(?:PKR|Rs)\.?\s*)?(?P<balance>\d[\d,]*(?:\.\d{1,2})?)")
+
+
+def add_balance(profile: BankProfile, samples: list[str]) -> BankProfile:
+    """Give the profile the generic balance pattern when the samples show a balance."""
+    if profile.balance_regex or "balance" in profile.fields:
+        return profile
+    if any(re.search(BALANCE_REGEX, s) for s in samples):
+        return profile.model_copy(update={"balance_regex": BALANCE_REGEX})
+    return profile
 
 
 def format_to_regex(fmt: str) -> str:
@@ -303,6 +318,7 @@ def build_profile_agent(model):
     def build_and_test(state: BuilderState) -> dict:
         try:
             profile = draft_to_profile(ProfileDraft.model_validate(state["draft"]), state.get("sender"))
+            profile = add_balance(profile, state["samples"])
             problems = check_profile(profile, state["samples"], state.get("expected"))
         except Exception as exc:
             return {"problems": [f"invalid draft: {exc}"], "passed": False, "log": [f"build failed: {exc}"]}
@@ -366,13 +382,126 @@ def preview_profile(profile: BankProfile, samples: list[str]) -> list[dict]:
     """What the profile reads from each sample, for the user to check."""
     rows = []
     for n, text in enumerate(samples, 1):
-        row = {"sample": n, "amount": None, "direction": None, "date": None, "time": None,
-               "merchant": None, "mode": None, "problem": None}
-        try:
-            f = profile.parse(text)
-            row.update(amount=f["amount"], direction=f["direction"], date=f.get("txn_date"),
-                       time=f.get("txn_time"), merchant=f.get("merchant"), mode=f.get("mode"))
-        except ParseError as exc:
-            row["problem"] = str(exc)
+        row = {"sample": n, **read_fields(profile, text)}
         rows.append(row)
     return rows
+
+
+# Most useful first: the browser pane is often narrow.
+READ_COLUMNS = ["problem", "amount", "direction", "date", "merchant", "balance", "time", "mode", "account",
+                "reference"]
+
+
+def read_fields(profile: BankProfile, text: str) -> dict:
+    """One row of what the profile reads from `text` (all READ_COLUMNS; 'problem' when it fails)."""
+    row = dict.fromkeys(READ_COLUMNS)
+    try:
+        f = profile.parse(text)
+    except ParseError as exc:
+        row["problem"] = str(exc)
+        return row
+    row.update(amount=f["amount"], direction=f["direction"], date=f.get("txn_date"), time=f.get("txn_time"),
+               merchant=f.get("merchant"), mode=f.get("mode"), account=f.get("account"),
+               reference=f.get("reference"), balance=f.get("balance_after"))
+    return row
+
+
+# ------------------------------------------------------- parser workshop
+def load_profile_yaml(text: str) -> tuple[BankProfile | None, str | None]:
+    """(profile, None) when the YAML is a valid profile, else (None, what is wrong)."""
+    try:
+        data = yaml.safe_load(text or "")
+    except yaml.YAMLError as exc:
+        return None, f"The YAML can't be read: {exc}"
+    if not isinstance(data, dict):
+        return None, "The YAML must be a set of 'key: value' lines."
+    try:
+        profile = BankProfile.model_validate(data)
+    except Exception as exc:
+        return None, f"The profile is incomplete: {exc}"
+    for name, pattern in _patterns(profile):
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            return None, f"The pattern for {name} is not a valid regular expression: {exc}"
+    return profile, None
+
+
+def _patterns(profile: BankProfile) -> list[tuple[str, str]]:
+    found = [("amount", profile.amount_regex)]
+    found += [("recognised by", p) for p in profile.match.body_regex]
+    found += [("skipped when", p) for p in profile.ignore_regex]
+    for name in ("account", "date", "time", "merchant", "balance"):
+        if pattern := getattr(profile, f"{name}_regex"):
+            found.append((name, pattern))
+    found += [("mode", r.pattern) for r in profile.mode_labels + profile.sentence_modes]
+    return found
+
+
+def pattern_rows(profile: BankProfile) -> list[dict]:
+    """How the profile finds each field, one row per field, in plain words plus the pattern."""
+    def labels(target: str) -> str | None:
+        keys = profile.fields.get(target)
+        return f"the line labelled {' / '.join(repr(k) for k in keys)}" if keys else None
+
+    rows = [{"field": "Recognised by",
+             "how": "; ".join(filter(None, [
+                 f"sender contains {', '.join(profile.match.senders)}" if profile.match.senders else None,
+                 "or the text matches" if profile.match.senders and profile.match.body_regex else
+                 ("text matches" if profile.match.body_regex else None)])) or "nothing (it never matches)",
+             "pattern": "\n".join(profile.match.body_regex)},
+            {"field": "Skipped (not a transaction)", "how": "text matches" if profile.ignore_regex else "never",
+             "pattern": "\n".join(profile.ignore_regex)},
+            {"field": "Amount", "how": "the first amount with its currency", "pattern": profile.amount_regex},
+            {"field": "Money out / in",
+             "how": f"out: {', '.join(profile.direction_words.get('debit', [])) or '-'}; "
+                    f"in: {', '.join(profile.direction_words.get('credit', [])) or '-'}",
+             "pattern": ""}]
+    for name, regex, extra in [
+            ("Date", profile.date_regex, f"formats {', '.join(profile.date_formats)}"),
+            ("Time", profile.time_regex, None),
+            ("Merchant", profile.merchant_regex, None),
+            ("Account", profile.account_regex, None),
+            ("Balance after", profile.balance_regex, None)]:
+        target = {"Balance after": "balance"}.get(name, name.lower())
+        how = labels(target) or ("text matches" if regex else "not read")
+        if labels(target) and regex:
+            how += ", else the pattern"
+        rows.append({"field": name, "how": how + (f" ({extra})" if extra and how != "not read" else ""),
+                     "pattern": regex or ""})
+    for target in ("mode", "reference", "description"):
+        if target == "mode" and (profile.mode_labels or profile.sentence_modes):
+            rules = [f"{r.pattern} -> {r.label}" for r in profile.mode_labels + profile.sentence_modes]
+            rows.append({"field": "Mode", "how": (labels("mode") or "the sentence with the amount")
+                         + ", turned into a label", "pattern": "\n".join(rules)})
+        else:
+            rows.append({"field": target.title(), "how": labels(target) or "not read", "pattern": ""})
+    return rows
+
+
+def try_on_messages(profile: BankProfile, messages: list[tuple[str | None, str]]) -> dict:
+    """Run the profile on real messages [(sender, text)], the way an import would.
+
+    Returns {'counts': {...}, 'rows': [...], 'ms_per_message': float}. Each row has
+    'result': read | failed | skipped | not recognised, plus what was read."""
+
+    counts = {"read": 0, "failed": 0, "skipped": 0, "not recognised": 0}
+    rows = []
+    started = time.perf_counter()
+    for sender, text in messages:
+        row = {"result": None, "why": None, **dict.fromkeys(c for c in READ_COLUMNS if c != "problem"), "message": text}
+        if not profile.matches(sender, text):
+            row.update(result="not recognised", why="sender and text don't match this parser: the model would read it")
+        elif profile.should_ignore(text):
+            row.update(result="skipped", why="matches 'skipped when' (e.g. an OTP)")
+        elif not re.search(profile.amount_regex, text):
+            row.update(result="skipped", why="no amount: not a transaction")
+        else:
+            got = read_fields(profile, text)
+            problem = got.pop("problem")
+            row.update(got)
+            row.update(result="failed" if problem else "read", why=problem)
+        counts[row["result"]] += 1
+        rows.append(row)
+    took = time.perf_counter() - started
+    return {"counts": counts, "rows": rows, "ms_per_message": took * 1000 / max(len(messages), 1)}

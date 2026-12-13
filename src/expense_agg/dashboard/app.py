@@ -71,13 +71,17 @@ def describe_counts(counts: dict[str, int]) -> str:
              "stopped_for_profile": "left for after you approve the profile",
              "llm_error": "failed (LLM not reachable)", "invalid": "unreadable", "discarded": "discarded",
              "still_in_review": "still in Review (the LLM was not sure)"}
+    counts = dict(counts)
+    readers = [f"{n} by {who}" for who, n in [("a parser", counts.pop("read_by_parser", 0)),
+                                             ("the local model", counts.pop("read_by_model", 0))] if n]
     parts = []
     for key, n in sorted(counts.items(), key=lambda kv: -kv[1]):
         if key.startswith("skipped_"):
             parts.append(f"{n} skipped ({SKIP_LABELS.get(key[8:], key[8:])})")
         else:
             parts.append(f"{n} {names.get(key, key.replace('_', ' '))}")
-    return ", ".join(parts) or "nothing new"
+    text = ", ".join(parts) or "nothing new"
+    return text + (f" (read {' and '.join(readers)})" if readers else "")
 
 
 @st.fragment(run_every=2)
@@ -880,11 +884,50 @@ def user_profile_ids() -> list[str]:
 
 
 def add_account_section() -> None:
-    """Teach the app a new bank or wallet (e.g. JazzCash) from a few pasted alerts."""
-    st.subheader("Add a bank or wallet")
-    st.caption("Paste 2-5 transaction alerts from the new account. The agent works out the format, tests it on "
-               "your samples and shows what it reads. After you save, those alerts are read instantly without "
-               "the LLM. Use a mix: money out and money in.")
+    """Parser workshop: draft, read, edit and test a parser for a bank or wallet, then save it."""
+    st.subheader("Parser workshop")
+    st.caption("A parser reads one bank's or wallet's alerts in a fraction of a second, without the local model. "
+               "Draft one from a few sample alerts, or open a saved one. Check what it reads and how, edit it, "
+               "test it on your real messages, then save it.")
+    if saved := st.session_state.pop("account_saved", None):
+        st.success(saved)
+    start = st.segmented_control("Start from", ["New bank or wallet", "A saved parser"], required=True,
+                                 default="New bank or wallet", key="ws_start")
+    if start == "A saved parser":
+        c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+        names = {p.id: f"{p.name} ({p.id})" for p in P.profiles}
+        pick = c1.selectbox("Parser", list(names), format_func=names.get, index=None,
+                            placeholder="Choose a parser")
+        if c2.button("Open", disabled=not pick):
+            open_parser(pick)
+            st.rerun()
+    else:
+        draft_form()
+    if st.session_state.get("ws"):
+        workshop_panel()
+
+
+def _ws_set(**state) -> None:
+    """Load a parser into the workshop (also resets the edit boxes)."""
+    from expense_agg.profile_builder import load_profile_yaml, preview_profile
+    profile, _ = load_profile_yaml(state["profile_yaml"])
+    state.setdefault("preview", preview_profile(profile, state["samples"]) if profile else [])
+    state.pop("real", None)
+    st.session_state["ws"] = state
+    st.session_state["ws_yaml"] = state["profile_yaml"]
+    st.session_state["ws_samples"] = "\n---\n".join(state["samples"])
+
+
+def open_parser(profile_id: str) -> None:
+    from expense_agg.profile_builder import profile_to_yaml
+    prof = next(p for p in P.profiles if p.id == profile_id)
+    sender = prof.match.senders[0] if prof.match.senders else ""
+    channel = "sms" if sender.startswith("sms:") or profile_id.endswith("_sms") else "email"
+    _ws_set(name=prof.name, channel=channel, sender=sender.removeprefix("sms:"), samples=[],
+            profile_yaml=profile_to_yaml(prof), id=prof.id, passed=True, problems=[], drafted=False)
+
+
+def draft_form() -> None:
     with st.form("add_account"):
         c1, c2, c3 = st.columns([2, 1, 2])
         name = c1.text_input("Name", placeholder="e.g. JazzCash")
@@ -895,62 +938,208 @@ def add_account_section() -> None:
                                     "to the senders the app reads. SMS: the sender exactly as it appears in your "
                                     "SMS export, e.g. 8558 or JazzCash.")
         pasted = st.text_area("Sample alerts (put a line with --- between them)", height=220,
-                              placeholder="Rs 1,000.00 sent to ... on 01-Dec-2026\n---\nRs 500.00 received from ...")
-        go = st.form_submit_button("Draft and test profile", type="primary")
-    if go:
-        from expense_agg.profile_builder import split_samples
-        samples = split_samples(pasted)
-        if not name.strip() or not sender.strip():
-            st.warning("Fill in the name and the sender.")
-        elif not 2 <= len(samples) <= 5:
-            st.warning(f"Paste 2 to 5 alerts separated by a line with --- (found {len(samples)}).")
-        else:
-            ok, msg = P.check_llm()
-            if not ok:
-                st.error(f"The LLM is needed to draft a profile: {msg}")
-            else:
-                with st.spinner("Reading the samples and drafting a profile... (up to a few minutes on CPU)"):
-                    draft = P.draft_profile(name.strip(), channel, sender.strip(), samples)
-                st.session_state["account_draft"] = {**draft, "channel": channel, "sender": sender.strip(),
-                                                     "name": name.strip()}
-    if saved := st.session_state.pop("account_saved", None):
-        st.success(saved)
-    draft = st.session_state.get("account_draft")
-    if not draft:
+                              placeholder="Rs 1,000.00 sent to ... on 01-Dec-2026\n---\nRs 500.00 received from ...",
+                              help="2 to 10 alerts. Include each kind you get: money out, money in, bill, "
+                                   "top-up, fee, and one that shows the balance if your alerts do.")
+        go = st.form_submit_button("Draft parser", type="primary")
+    if not go:
         return
+    from expense_agg.profile_builder import split_samples
+    samples = split_samples(pasted)
+    if not name.strip() or not sender.strip():
+        st.warning("Fill in the name and the sender.")
+        return
+    if not 2 <= len(samples) <= MAX_SAMPLES:
+        st.warning(f"Paste 2 to {MAX_SAMPLES} alerts separated by a line with --- (found {len(samples)}).")
+        return
+    ok, msg = P.check_llm()
+    if not ok:
+        st.error(f"The local model is needed to draft a parser: {msg}")
+        return
+    with st.spinner("Reading the samples and drafting a parser... (up to a few minutes on CPU)"):
+        draft = P.draft_profile(name.strip(), channel, sender.strip(), samples)
+    if not draft.get("profile_yaml"):
+        st.error("Could not draft a parser from these samples.")
+        for problem in draft["problems"]:
+            st.write(f"- {problem}")
+        st.caption("Try other samples (each must contain the amount and a date), or a bigger model.")
+        return
+    _ws_set(name=name.strip(), channel=channel, sender=sender.strip(), samples=samples,
+            profile_yaml=draft["profile_yaml"], id=draft["id"], passed=draft["passed"],
+            problems=draft["problems"], preview=draft["preview"], drafted=True)
+    st.rerun()
+
+
+MAX_SAMPLES = 10
+RESULT_LABELS = {"read": "Read", "failed": "Failed", "skipped": "Skipped", "not recognised": "Not recognised"}
+
+
+def workshop_panel() -> None:
+    from expense_agg.profile_builder import load_profile_yaml, pattern_rows
+
+    ws = st.session_state["ws"]
+    profile, error = load_profile_yaml(ws["profile_yaml"])
     with st.container(border=True):
-        if not draft.get("profile_yaml"):
-            st.error("Could not draft a profile from these samples.")
-            for problem in draft["problems"]:
-                st.write(f"- {problem}")
-            st.caption("Try other samples (each must contain the amount and a date), or a bigger model.")
-            if st.button("Close"):
-                st.session_state.pop("account_draft")
-                st.rerun()
-            return
-        if draft["passed"]:
-            st.success(f"**{draft['name']}** profile works on all {len(draft['preview'])} samples. "
-                       "Check what it read below.")
+        st.markdown(f"**{ws['name']}** · {'SMS' if ws['channel'] == 'sms' else 'email'} from "
+                    f"`{ws['sender'] or 'any sender'}` · id `{ws['id']}`")
+        if error:
+            st.error(error)
+        elif not ws["samples"]:
+            st.info("No samples yet: add some under **Edit**, or test it on your real messages.")
+        elif ws["passed"]:
+            st.success(f"Reads all {len(ws['samples'])} samples. Check the values below.")
         else:
-            st.warning("The profile has problems on some samples:\n\n- " + "\n- ".join(draft["problems"]))
-        st.dataframe(pd.DataFrame(draft["preview"]), hide_index=True, width="stretch", column_config={
-            "amount": st.column_config.NumberColumn(format="%,.2f")})
-        with st.expander("Profile (YAML)"):
-            st.code(draft["profile_yaml"], language="yaml")
-        exists = draft["id"] in user_profile_ids()
-        replace = st.checkbox(f"Replace my existing profile '{draft['id']}'") if exists else True
-        c1, c2, _ = st.columns([1, 1, 3])
-        if c1.button("Save profile", type="primary", disabled=not replace):
-            path = P.save_profile(draft["profile_yaml"], draft["channel"], draft["sender"])
-            st.session_state.pop("account_draft")
-            note = " Its sender was added to Settings -> Email." if draft["channel"] == "email" else \
-                " Import its SMS on the Import page."
-            st.session_state["account_saved"] = f"Saved {path}.{note}"
-            reset_pipeline()
-            st.rerun()
-        if c2.button("Discard"):
-            st.session_state.pop("account_draft")
-            st.rerun()
+            st.warning("Problems on some samples:\n\n- " + "\n- ".join(ws["problems"]))
+        t_read, t_how, t_edit, t_real = st.tabs(["What it read", "How it reads", "Edit", "Test on real messages"])
+        with t_read:
+            if ws["preview"]:
+                st.dataframe(pd.DataFrame(ws["preview"]), hide_index=True, width="stretch",
+                             column_config=read_columns())
+            else:
+                st.caption("Nothing to show: there are no samples.")
+        with t_how:
+            if profile:
+                # st.table wraps long patterns instead of cutting them off.
+                st.table(pd.DataFrame(pattern_rows(profile)).rename(
+                    columns={"field": "Field", "how": "How", "pattern": "Pattern"}).set_index("Field"))
+                st.caption("Patterns are Python regular expressions. Labels are the text before a colon in "
+                           "lines such as `Merchant Name : SHOP`.")
+        with t_edit:
+            workshop_edit()
+        with t_real:
+            if profile:
+                workshop_real(profile)
+        save_bar(ws, profile)
+
+
+def read_columns() -> dict:
+    return {"amount": st.column_config.NumberColumn("Amount", format="%,.2f"),
+            "balance": st.column_config.NumberColumn("Balance after", format="%,.2f"),
+            "direction": "Type", "date": "Date", "time": "Time", "merchant": "Merchant", "mode": "Mode",
+            "account": "Account", "reference": "Reference", "problem": "Problem"}
+
+
+def workshop_edit() -> None:
+    from expense_agg.profile_builder import check_profile, load_profile_yaml, preview_profile, split_samples
+
+    st.text_area("Sample alerts (a line with --- between them)", height=180, key="ws_samples")
+    st.text_area("Parser (YAML)", height=420, key="ws_yaml",
+                 help="See docs/bank-profiles.md for every key. Changes count only after Test again.")
+    if not st.button("Test again", type="primary"):
+        return
+    ws = st.session_state["ws"]
+    samples = split_samples(st.session_state["ws_samples"])
+    text = st.session_state["ws_yaml"]
+    profile, error = load_profile_yaml(text)
+    ws.update(samples=samples, profile_yaml=text)
+    ws.pop("real", None)
+    if profile:
+        ws["problems"] = check_profile(profile, samples)
+        ws.update(passed=not ws["problems"], preview=preview_profile(profile, samples), id=profile.id)
+    else:
+        ws.update(passed=False, problems=[error], preview=[])
+    st.rerun()
+
+
+def workshop_real(profile) -> None:
+    """Run the parser on real messages from its sender; nothing is saved."""
+    from expense_agg.profile_builder import try_on_messages
+
+    ws = st.session_state["ws"]
+    st.caption("Runs the parser, as last tested, on your real messages from this sender, like an import "
+               "would. Nothing is saved.")
+    if ws["channel"] == "sms":
+        from expense_agg.importers import detect_message_columns, message_senders, sender_messages
+        up = st.file_uploader("Your SMS export (CSV or Excel)", type=["csv", "xlsx", "xls"], key="ws_sms_file")
+        if not up:
+            return
+        df = pd.read_excel(up) if up.name.lower().endswith(("xlsx", "xls")) else pd.read_csv(up)
+        cols = detect_message_columns(list(df.columns))
+        if not cols or not cols.get("sender"):
+            st.error("This file has no sender and message columns (e.g. Contact and Content).")
+            return
+        senders = message_senders(df, cols, CFG.currency)["contact"].tolist()
+        lower = [s.lower() for s in senders]
+        default = lower.index(ws["sender"].lower()) if ws["sender"].lower() in lower else None
+        c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+        contact = c1.selectbox("Sender in the file", senders, index=default, placeholder="Choose the sender")
+        if c2.button("Run test", type="primary", disabled=not contact):
+            messages, skipped = sender_messages(df, cols, contact, CFG.currency)
+            ws["real"] = {**try_on_messages(profile, messages), "pre_skipped": skipped,
+                          "source": f"{contact} in {up.name}"}
+    else:
+        c1, c2, c3 = st.columns([1, 1, 1], vertical_alignment="bottom")
+        days = c1.number_input("Days back", 1, MAX_LOOKBACK_DAYS, 90)
+        limit = c2.number_input("At most", 10, 1000, 200, step=50)
+        if c3.button("Run on my inbox", type="primary", disabled=not ws["sender"]):
+            from datetime import timedelta
+            from expense_agg.email_client import fetch_messages
+            ecfg = CFG.email.model_copy(update={"senders": [ws["sender"]], "max_per_run": int(limit)})
+            try:
+                with st.spinner(f"Reading emails from {ws['sender']} (read-only)..."):
+                    mails = list(fetch_messages(ecfg, date.today() - timedelta(days=int(days))))
+            except Exception as exc:
+                st.error(f"Could not read the mailbox: {exc}. Check Settings -> Email.")
+                return
+            ws["real"] = {**try_on_messages(profile, [(m.sender, m.text) for m in mails]), "pre_skipped": {},
+                          "source": f"{len(mails)} email(s) from {ws['sender']} in the last {days} days"}
+        if not CFG.email.enabled:
+            st.caption("Email isn't set up yet: fill in Settings -> Email first.")
+    real_results(ws.get("real"))
+
+
+def real_results(real: dict | None) -> None:
+    from expense_agg.importers import SKIP_LABELS
+
+    if not real:
+        return
+    counts = real["counts"]
+    total = sum(counts.values())
+    st.markdown(f"**{total} message(s)** from {real['source']}")
+    with st.container(horizontal=True):
+        for key, label in RESULT_LABELS.items():
+            st.metric(label, counts[key], border=True)
+        st.metric("Time per message", f"{real['ms_per_message']:.1f} ms", border=True)
+    if real["pre_skipped"]:
+        st.caption("Also skipped before any parser, as an import does: " + ", ".join(
+            f"{n} {SKIP_LABELS.get(k, k)}" for k, n in real["pre_skipped"].items()))
+    st.caption("For comparison, the local model takes about 30-60 s per message on this computer.")
+    if not total:
+        return
+    rows = pd.DataFrame(real["rows"])
+    shown = st.segmented_control("Show", list(RESULT_LABELS), format_func=RESULT_LABELS.get, required=True,
+                                 default="failed" if counts["failed"] else "read", key="ws_real_filter")
+    view = rows[rows["result"] == shown]
+    if view.empty:
+        st.caption("None.")
+        return
+    view = view[["amount", "direction", "date", "merchant", "balance", "time", "mode", "account", "reference",
+                 "message"] if shown == "read" else ["why", "message"]]
+    st.dataframe(view, hide_index=True, width="stretch", column_config={
+        **read_columns(), "why": "Why", "message": st.column_config.TextColumn("Message", width="large")})
+    if shown in ("failed", "not recognised"):
+        st.caption("In an import these go to the local model instead (slow). To have the parser read them, "
+                   "paste one or two into the samples under Edit, adjust the parser, and Test again.")
+
+
+def save_bar(ws: dict, profile) -> None:
+    builtin = ws["id"] not in user_profile_ids() and any(p.id == ws["id"] for p in P.profiles)
+    exists = ws["id"] in user_profile_ids()
+    if builtin:
+        st.caption("This is a built-in parser: saving keeps your copy, which is used instead of the built-in one.")
+    replace = st.checkbox(f"Replace my saved parser '{ws['id']}'") if exists else True
+    c1, c2, _ = st.columns([1, 1, 3])
+    if c1.button("Save parser", type="primary", disabled=not (profile and replace)):
+        path = P.save_profile(ws["profile_yaml"], ws["channel"], ws["sender"])
+        st.session_state.pop("ws")
+        note = " Its sender is in Settings -> Email." if ws["channel"] == "email" else \
+            " Import its SMS on the Import page."
+        st.session_state["account_saved"] = f"Saved {path}.{note}"
+        reset_pipeline()
+        st.rerun()
+    if c2.button("Close" if not ws.get("drafted") else "Discard"):
+        st.session_state.pop("ws")
+        st.rerun()
 
 
 def rules_section() -> None:
