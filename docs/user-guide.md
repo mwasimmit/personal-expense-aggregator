@@ -267,6 +267,25 @@ schtasks /Create /TN "ExpenseAggFetch" /SC MINUTE /MO 30 /TR "\"C:\code\personal
   *Debit* and *Credit* columns are supported, and columns are matched by name.
   Importing the same file twice adds nothing.
 
+### Cash: spent when withdrawn, or a pocket wallet
+
+Settings → Data → **Cash** chooses how ATM withdrawals count:
+
+* **Spent when withdrawn** (default): a withdrawal is spending the day you take
+  it out. Don't also record what you buy with that cash, or it counts twice.
+* **Pocket wallet: spent when I record purchases**: from a start date you pick,
+  a withdrawal only moves money from the bank to your pocket. Record cash
+  purchases on **Add** with *Paid with: Cash*; those are the spending. Cash
+  someone gives you is added with *Received* and *Paid with: Cash*. Withdrawals
+  before the start date stay as they were, so past months keep their totals.
+  The page shows each month's spending now and after, before you save.
+
+With the pocket wallet, Overview shows **Cash in pocket**:
+opening amount + withdrawals + cash received − cash purchases. Nobody records
+every rickshaw fare, so now and then press **Count my cash** and type what is
+really in your pocket. The difference is recorded today as *Cash not recorded*
+spending, or, if you have more than expected, as cash received (not income).
+
 ## 8. Categories, budgets and teaching the app
 
 **Settings → Categories** lets you:

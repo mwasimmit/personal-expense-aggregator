@@ -172,6 +172,7 @@ def overview():
     c2.metric(f"Received ({CUR})", compact(k["income"]), border=True, help=money(k["income"]))
     c3.metric(f"Net ({CUR})", compact(k["net"]), border=True, help="Received minus spent: " + money(k["net"]))
     c4.metric(f"Per day ({CUR})", compact(k["daily_average"]), border=True, help="Average spending per day")
+    cash_pocket(df)
 
     colors = ranked_category_colors(df)
     left, right = st.columns(2)
@@ -231,6 +232,89 @@ def overview():
         st.caption("More than 2 standard deviations above the normal amount for its category.")
         st.dataframe(clean_transactions(unusual)[["txn_date", "amount", "category", "merchant", "mode"]],
                      hide_index=True, width="stretch")
+
+
+def cash_pocket(df: pd.DataFrame) -> None:
+    """Cash in your pocket, when cash is counted as a pocket wallet."""
+    from expense_agg import cash
+
+    s = cash.get_settings(P.store)
+    if note := st.session_state.pop("cash_note", None):
+        st.success(note, icon=":material/payments:")
+    if not s.wallet:
+        return
+    p = cash.pocket(df, s)
+    with st.container(border=True, horizontal=True, vertical_alignment="center"):
+        st.metric(f"Cash in pocket ({CUR})", compact(p["balance"]), width="content",
+                  help=f"Since {s.since:%d %b %Y}: {money(p['opening'])} at the start + {money(p['withdrawn'])} "
+                       f"withdrawn + {money(p['received'])} received in cash - {money(p['spent'])} "
+                       "spent in cash. Withdrawals are not spending; your cash purchases are.")
+        st.caption("Record cash purchases on the Add page with *Paid with: Cash*. "
+                   "Now and then, count your cash so purchases you did not record are counted too.")
+        with st.popover("Count my cash", icon=":material/calculate:"):
+            actual = st.number_input(f"Cash in your pocket now ({CUR})", min_value=0.0, step=100.0,
+                                     value=float(max(p["balance"], 0.0)), format="%.2f", key="cash_actual")
+            gap = p["balance"] - actual
+            if abs(gap) < 0.01:
+                st.caption("That matches what the app expects. Nothing to record.")
+            elif gap > 0:
+                st.caption(f"{money(gap)} is missing: it will be recorded today as *Cash not recorded* "
+                           "spending.")
+            else:
+                st.caption(f"You have {money(-gap)} more than expected: it will be recorded as cash received "
+                           "(not counted as income).")
+            if st.button("Record", type="primary", disabled=abs(gap) < 0.01):
+                row = cash.count_cash(P.store, actual)
+                st.session_state["cash_note"] = (
+                    f"Recorded {money(row['amount'])} as {row['category']}. Cash in pocket is now {money(actual)}.")
+                st.rerun()
+
+
+def cash_section() -> None:
+    from expense_agg import cash
+
+    st.subheader("Cash")
+    s = cash.get_settings(P.store)
+    if note := st.session_state.pop("cash_saved", None):
+        st.success(note)
+    choice = st.segmented_control(
+        "How to count cash withdrawals", ["simple", "wallet"], required=True, default=s.mode if s.mode in ("simple", "wallet")
+        else "simple", format_func=lambda m: {"simple": "Spent when withdrawn",
+                                              "wallet": "Pocket wallet: spent when I record purchases"}[m],
+        key="cash_mode_choice")
+    if choice == "simple" or choice is None:
+        st.caption("An ATM withdrawal counts as spending the day you withdraw it. Do not also record what you "
+                   "buy with that cash, or it is counted twice.")
+        new = cash.CashSettings("simple", s.since, s.opening)
+    else:
+        st.caption("A withdrawal only moves money from the bank to your pocket. Record what you buy with "
+                   "*Paid with: Cash*; that is the spending. Count your cash now and then so purchases "
+                   "you did not record are counted too.")
+        c1, c2 = st.columns(2)
+        since = c1.date_input("Start from", s.since or date.today().replace(day=1),
+                              help="Withdrawals before this day stay counted as spending, so past months "
+                                   "keep their totals.")
+        opening = c2.number_input(f"Cash in your pocket on that day ({CUR})", min_value=0.0, step=100.0,
+                                  value=float(s.opening), format="%.2f")
+        new = cash.CashSettings("wallet", since, opening)
+    if new == s:
+        return
+    changes = cash.preview(P.store, new)
+    if changes.empty:
+        st.caption("No month's spending changes.")
+    else:
+        st.caption("Spending per month, now and after saving:")
+        st.dataframe(changes, hide_index=True, width="content", column_config={
+            "month": "Month",
+            "now": st.column_config.NumberColumn(f"Now ({CUR})", format="%,.0f"),
+            "after": st.column_config.NumberColumn(f"After ({CUR})", format="%,.0f"),
+            "difference": st.column_config.NumberColumn("Difference", format="%+,.0f")})
+    if st.button("Save cash setting", type="primary"):
+        cash.save_settings(P.store, new)
+        st.session_state["cash_saved"] = ("Cash is now counted as a pocket wallet from "
+                                          f"{new.since:%d %b %Y}. See *Cash in pocket* on Overview."
+                                          if new.wallet else "Cash withdrawals count as spending again.")
+        st.rerun()
 
 
 # ============================================================ Transactions
@@ -739,6 +823,7 @@ def settings():
     with t_data:
         st.write(f"Your data folder: `{app_home()}`")
         st.caption("Back it up by copying this folder. Delete it to start over.")
+        cash_section()
         duplicates_section()
         st.subheader("Recently processed emails")
         st.dataframe(P.store.processing_log(), hide_index=True, width="stretch")

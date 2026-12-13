@@ -4,6 +4,7 @@ Q&A agent's tools. Plain pandas, no LLM: numbers must be exact.
 Conventions
 * Spending = debits whose category kind is not "transfer".
 * Income   = credits whose category kind is not "transfer".
+* Cash as a pocket wallet (see cash.py): withdrawals from its start date count as transfers.
 """
 
 from __future__ import annotations
@@ -15,7 +16,11 @@ import pandas as pd
 from .db import Store
 
 
-def load_frame(store: Store, start: str | None = None, end: str | None = None) -> pd.DataFrame:
+def load_frame(store: Store, start: str | None = None, end: str | None = None, cash=None) -> pd.DataFrame:
+    """All transactions with month and category kind. `cash` (CashSettings) overrides the
+    saved cash setting, e.g. to preview a change."""
+    from . import cash as cash_mod
+
     df = store.transactions_df(start, end)
     kinds = {c["name"]: c["kind"] for c in store.list_categories()}
     if df.empty:
@@ -24,6 +29,9 @@ def load_frame(store: Store, start: str | None = None, end: str | None = None) -
         return df
     df["month"] = df["txn_date"].dt.strftime("%Y-%m")
     df["kind"] = df["category"].map(kinds).fillna("expense")
+    cash = cash or cash_mod.get_settings(store)
+    if cash.wallet:  # withdrawals only fill your pocket; the cash purchases are the spending
+        df.loc[cash_mod.wallet_rows(df, cash.since), "kind"] = "transfer"
     df["category"] = df["category"].fillna("Uncategorized")
     df["merchant"] = df["merchant"].fillna(df["mode"]).fillna("(unknown)")
     return df
