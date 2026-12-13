@@ -18,7 +18,7 @@ from expense_agg.config import EMAIL_PRESETS, MAX_LOOKBACK_DAYS, app_home, load_
 from expense_agg.dashboard import charts
 from expense_agg.export import clean_transactions, export_excel
 from expense_agg.graph import summarize_result
-from expense_agg.models import MODES, merchant_key
+from expense_agg.models import MODES
 from expense_agg.pipeline import Pipeline
 
 st.set_page_config(page_title="Expense Aggregator", page_icon=":material/account_balance_wallet:", layout="wide")
@@ -285,37 +285,42 @@ def transactions():
             "category_source": st.column_config.TextColumn("Categorized by", help="user, memory, rule, llm"),
         },
     )
+    from expense_agg.edits import apply_edits, describe_saved, plan_edits
+    plan = plan_edits(table, edited)
+
+    def save(plan) -> None:
+        st.session_state["txn_saved"] = describe_saved(apply_edits(P.store, plan, edited))
+        st.session_state.pop("txn_confirm_delete", None)
+        st.rerun()
+
+    if st.session_state.get("txn_confirm_delete"):
+        if not plan.deletes:  # the Delete ticks were removed meanwhile
+            st.session_state.pop("txn_confirm_delete")
+        else:
+            with st.container(border=True):
+                lines = [f"- {pd.Timestamp(d['txn_date']):%d %b %Y} - {money(d['amount'])} - "
+                         f"{d['merchant'] or '(no merchant)'} ({d['category']}, {d['origin']})"
+                         for d in plan.deletes]
+                st.warning("\n".join(lines) + "\n\nDeleted transactions cannot be brought back, and "
+                           "re-importing the same alerts will not restore them.",
+                           title=f"Delete {len(plan.deletes)} transaction(s)?", icon=":material/delete:")
+                other = len(plan.updates)
+                b1, b2, _ = st.columns([2, 1, 3])
+                if b1.button(f"Yes, delete {len(plan.deletes)}" + (f" and save {other} change(s)" if other else ""),
+                             type="primary", icon=":material/delete:"):
+                    save(plan)
+                if b2.button("Cancel"):
+                    st.session_state.pop("txn_confirm_delete")
+                    st.rerun()
+
+    if saved := st.session_state.pop("txn_saved", None):
+        st.success(saved, icon=":material/check:")
     c1, c2, c3, _ = st.columns([1, 1, 1, 3])
     if c1.button("Save changes", type="primary"):
-        from expense_agg.categorize import rule_matches
-        rules = P.store.list_rules()
-        changed = 0
-        before = table.set_index("id")
-        for _, row in edited.iterrows():
-            old = before.loc[row["id"]]
-            if row["delete"]:
-                P.store.delete_transaction(row["id"])
-                changed += 1
-                continue
-            updates = {}
-            if row["category"] != old["category"]:
-                updates.update(category=row["category"], category_source="user", category_confidence=1.0,
-                               category_reason="changed by you")
-                # Remember the merchant for next time - unless one of your rules covers this
-                # row: then the rule decides, and e.g. one school-fee 1BILL payment must not
-                # teach the app that every 1BILL payment is Education.
-                stored = P.store.get_transaction(row["id"]) or {}
-                if not any(rule_matches(r, stored) for r in rules):
-                    P.store.remember(merchant_key(row["merchant"], row["mode"]), row["category"])
-            if (row["merchant"] or None) != (old["merchant"] or None):
-                updates["merchant"] = row["merchant"]
-            if (row["notes"] or None) != (old["notes"] or None):
-                updates["notes"] = row["notes"] or None
-            if updates:
-                P.store.update_transaction(row["id"], **updates)
-                changed += 1
-        st.success(f"Saved {changed} change(s). Category changes are remembered for next time.")
-        st.rerun()
+        if plan.deletes:
+            st.session_state["txn_confirm_delete"] = True
+            st.rerun()
+        save(plan)
     c2.download_button("Download CSV", clean_transactions(view).to_csv(index=False).encode("utf-8-sig"),
                        "transactions.csv", "text/csv")
     buf = io.BytesIO()

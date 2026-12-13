@@ -129,7 +129,9 @@ Your browser opens the dashboard. Its pages:
 
 * **Overview**: KPIs and charts for the selected month.
 * **Transactions**: search and filter; change a category in the table and press
-  *Save changes*. The app remembers it for that merchant.
+  *Save changes*. The app remembers it for that merchant. Rows with **Delete**
+  ticked are listed first and only deleted after you confirm; a message then
+  says what was changed and deleted.
 * **Review**: transactions the agent was unsure about. Pick a category and
   press Save.
 * **Add**: a manual form, or paste an SMS/email.
