@@ -1,0 +1,48 @@
+# Typical questions for the Ask page and the tool call that answers each one.
+# `expense-agg ask-eval` sends them to your local model and reports how many it gets right.
+# Periods are compared by the dates they mean, so "2026" and "this_year" both pass in 2026.
+- question: Which merchants cost me the most over the current year?
+  tool: top_merchants
+  args: {period: this_year}
+- question: How much did I spend last month?
+  tool: spending_summary
+  args: {period: last_month}
+- question: How much have I spent so far this month?
+  tool: spending_summary
+  args: {period: this_month}
+- question: Where did my money go in November?
+  tool: spending_by_category
+  args: {period: november}
+- question: What are my biggest expense categories this year?
+  tool: spending_by_category
+  args: {period: this_year}
+- question: Did I spend more this month than last month?
+  tool: compare_periods
+  args: {period_a: this_month, period_b: last_month}
+- question: Show my income and spending for each of the last 6 months
+  tool: monthly_summary
+  args: {period: last_6_months}
+- question: How much do I pay at KFC each month?
+  tool: merchant_history
+  args: {merchant: KFC}
+- question: What were my 5 biggest purchases in the last 3 months?
+  tool: largest_transactions
+  args: {period: last_3_months, n: 5}
+- question: Which grocery shops did I spend the most at this year?
+  tool: top_merchants
+  args: {period: this_year, category: Groceries}
+- question: Show my 1BILL payments this year
+  tool: find_transactions
+  args: {text: 1BILL, period: this_year}
+- question: Am I over budget this month?
+  tool: budget_status
+  args: {month: this_month}
+- question: How much cash should I have in my pocket?
+  tool: cash_in_pocket
+  args: {}
+- question: How much did I spend on food in the last 30 days?
+  tool: find_transactions
+  args: {category: Food & Dining, period: last_30_days}
+- question: Compare my spending in 2026 with 2025
+  tool: compare_periods
+  args: {period_a: "2026", period_b: "2025"}

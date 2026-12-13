@@ -136,8 +136,14 @@ Your browser opens the dashboard. Its pages:
   press Save.
 * **Add**: a manual form, or paste an SMS/email.
 * **Import**: CSV/Excel bank statements.
-* **Ask**: questions in plain English, e.g. *"How much did I spend on food
-  this month?"*.
+* **Ask**: questions in plain English, e.g. *"Which merchants cost me the most
+  this year?"* or *"Did I spend more this month than last month?"*. The local
+  model only picks a ready-made tool and a period word (this_year,
+  last_month, 2026-11, last_3_months...); Python works out the dates and all
+  the totals, so figures are exact. Open **Figures behind this answer** to see
+  the tool it used, the dates it covered and the table it read. Shops whose
+  name is spelled in different ways are added together. To see how well your
+  model picks tools, run `expense-agg ask-eval` (15 typical questions).
 * **Settings**: email, model, categories and budgets, bank profiles, and the
   data folder.
 
@@ -205,6 +211,7 @@ All commands: `expense-agg --help`.
 | `import statement.csv` | Import a CSV/Excel file |
 | `export report.xlsx` | Excel workbook with report sheets (or `.csv`) |
 | `ask "question"` | Ask the Q&A agent |
+| `ask-eval` | Check how well your model answers typical questions |
 | `dashboard` | Open the dashboard |
 | `profile list / test / draft` | Manage bank profiles |
 | `profile suggestions` | Accept/reject profiles the agent learned |

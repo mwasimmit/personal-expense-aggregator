@@ -357,8 +357,30 @@ def ask(question: str):
     from .db import Store
 
     with console.status("Thinking (local model, may take a minute on CPU)..."):
-        answer, _ = ask_agent(load_config(), Store(), question)
+        answer, _, steps = ask_agent(load_config(), Store(), question)
     console.print(answer)
+    for step in steps:
+        args = ", ".join(f"{k}={v!r}" for k, v in step["args"].items())
+        console.print(f"[dim]used {step['tool']}({args})[/]")
+
+
+@app.command("ask-eval")
+def ask_eval():
+    """Check how well your local model picks the right tool for typical questions."""
+    from .assistant import run_eval
+    from .db import Store
+
+    console.print("Asking the local model the questions in ask_eval.yaml (about 30-60 s each on CPU)...")
+
+    def show(row):
+        mark = "[green]ok[/]" if row["ok"] else "[red]wrong[/]"
+        got = row["got"] and f"{row['got']['tool']}({row['got']['args']})"
+        console.print(f"{mark}  {row['question']}\n      expected {row['tool']}({row.get('args') or {}})"
+                      f"\n      got      {got or row['answer'][:120]}")
+
+    rows = run_eval(load_config(), Store(), on_case=show)
+    good = sum(r["ok"] for r in rows)
+    console.print(f"\n[bold]{good} of {len(rows)}[/] questions got the right tool and period.")
 
 
 @app.command()

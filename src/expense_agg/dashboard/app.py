@@ -619,29 +619,68 @@ def sms_import(df: pd.DataFrame, cols: dict) -> None:
 
 
 # ===================================================================== Ask
-def ask_page():
-    from langchain_core.messages import AIMessage, HumanMessage
+def show_steps(steps: list[dict]) -> None:
+    """The tool calls behind an answer, with the exact figures they returned."""
+    if not steps:
+        st.caption("No figures were looked up for this answer.")
+        return
+    for step in steps:
+        args = ", ".join(f"{k}={v!r}" for k, v in step["args"].items())
+        st.markdown(f"`{step['tool']}({args})`")
+        result = step["result"]
+        if not isinstance(result, dict):
+            st.code(str(result)[:2000])
+            continue
+        if "error" in result:
+            st.warning(result["error"])
+            continue
+        facts = []
+        for key, value in result.items():
+            if isinstance(value, dict) and "label" in value:
+                facts.append(f"{key}: {value['label']} ({value['start']} to {value['end']})")
+            elif isinstance(value, (int, float, str)) and value != "":
+                facts.append(f"{key.replace('_', ' ')}: {money(value) if isinstance(value, float) else value}")
+        if facts:
+            st.caption(" | ".join(facts))
+        for key, value in result.items():
+            if isinstance(value, list) and value and isinstance(value[0], dict):
+                st.dataframe(pd.DataFrame(value), hide_index=True, width="stretch")
 
+
+def ask_page():
     from expense_agg.assistant import ask
 
     st.title("Ask about your money")
     st.caption("A local tool-calling agent. It reads exact figures from your data; nothing leaves your computer.")
-    history = st.session_state.setdefault("chat", [])
-    for m in history:
-        if isinstance(m, (HumanMessage, AIMessage)) and m.content:
-            st.chat_message("user" if isinstance(m, HumanMessage) else "assistant").write(m.content)
-    if not history:
-        st.caption("Try: *How much did I spend on food this month?* - *Which merchants cost me the most?* - "
-                   "*Compare my spending over the last 3 months.*")
+    view = st.session_state.setdefault("chat_view", [])
+    for item in view:
+        with st.chat_message(item["role"]):
+            st.write(item["content"])
+            if item["role"] == "assistant":
+                with st.expander("Figures behind this answer", icon=":material/table_chart:"):
+                    show_steps(item.get("steps", []))
+    if not view:
+        st.caption("Try: *Which merchants cost me the most this year?* - *How much did I spend last month?* - "
+                   "*Did I spend more this month than last month?* - *Biggest purchases in the last 3 months?*")
+    if view and st.button("New conversation", icon=":material/refresh:"):
+        st.session_state["chat"], st.session_state["chat_view"] = [], []
+        st.rerun()
     if q := st.chat_input("Your question"):
+        view.append({"role": "user", "content": q})
         st.chat_message("user").write(q)
-        with st.chat_message("assistant"), st.spinner("Thinking..."):
+        with st.chat_message("assistant"):
             try:
-                answer, msgs = ask(CFG, P.store, q, history[-10:])
-                st.session_state["chat"] = msgs
-                st.write(answer)
+                with st.spinner("Thinking (the local model can take a minute on CPU)..."):
+                    answer, msgs, steps = ask(CFG, P.store, q, st.session_state.get("chat", []))
             except Exception as exc:
                 st.error(f"The model could not answer: {exc}")
+                view.pop()
+                return
+            st.session_state["chat"] = msgs
+            view.append({"role": "assistant", "content": answer, "steps": steps})
+            st.write(answer)
+            with st.expander("Figures behind this answer", icon=":material/table_chart:"):
+                show_steps(steps)
 
 
 # ================================================================ Settings
