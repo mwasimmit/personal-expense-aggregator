@@ -20,8 +20,8 @@ ordinary laptop with no GPU.**
   payment methods, budgets, unusual spending, and an Excel export.
 - **Anything else:** add cash and other-bank transactions by form, pasted SMS,
   CSV/Excel import, or a whole **SMS export** (each message read by the agent).
-- **Ask in plain English:** a tool-calling agent answers *"How much did I spend
-  on food this month?"* from exact figures.
+- **Ask in plain English:** a tool-calling agent answers *"Which merchants cost
+  me the most this year?"* from exact figures, and shows the figures it used.
 - **100% local, free and open source:** Ollama + SQLite. No cloud and no
   telemetry. Passwords stay in your OS keyring.
 

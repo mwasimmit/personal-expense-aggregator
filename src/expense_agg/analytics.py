@@ -101,11 +101,43 @@ def category_by_month(df: pd.DataFrame, months: int = 6) -> pd.DataFrame:
 
 
 def top_merchants(df: pd.DataFrame, month: str | None = None, n: int = 10) -> pd.DataFrame:
+    """Merchants by money spent. Name variants ("1BILL INVOICES" / "1Bill Invoices 0300...")
+    are added together under the most used spelling."""
+    from .models import merchant_key
+
     spend = spending(df)
     if month:
         spend = spend[spend["month"] == month]
-    return (spend.groupby("merchant")["amount"].agg(total="sum", visits="count")
-            .sort_values("total", ascending=False).head(n).reset_index())
+    cols = ["merchant", "total", "visits", "average", "share_pct", "category"]
+    if spend.empty:
+        return pd.DataFrame(columns=cols)
+    spend = spend.assign(_key=[merchant_key(m) or m for m in spend["merchant"]])
+    out = spend.groupby("_key").agg(
+        merchant=("merchant", _usual_name),
+        total=("amount", "sum"), visits=("amount", "count"),
+        category=("category", lambda s: s.value_counts().index[0]))
+    out["average"] = (out["total"] / out["visits"]).round(2)
+    grand = spend["amount"].sum()
+    out["share_pct"] = (out["total"] / grand * 100).round(1) if grand else 0.0
+    return out.sort_values("total", ascending=False).head(n).reset_index(drop=True)[cols]
+
+
+def _usual_name(names: pd.Series) -> str:
+    """The most used spelling; on a tie the shortest (usually without phone or card digits)."""
+    counts = names.value_counts()
+    return min(counts.index, key=lambda n: (-counts[n], len(str(n))))
+
+
+def in_period(df: pd.DataFrame, period) -> pd.DataFrame:
+    """Rows within a periods.Period."""
+    if df.empty:
+        return df
+    keep = pd.Series(True, index=df.index)
+    if period.start:
+        keep &= df["txn_date"].dt.date >= period.start
+    if period.end:
+        keep &= df["txn_date"].dt.date <= period.end
+    return df[keep]
 
 
 def by_source(df: pd.DataFrame, month: str | None = None) -> pd.DataFrame:
