@@ -59,6 +59,10 @@
   kind: expense
   description: Cash taken out at an ATM or bank counter (spent outside the bank)
   keywords: [atm, cash withdrawal, atm cw]
+- name: Cash not recorded
+  kind: expense
+  description: Cash spent on things you did not record (found by counting your cash)
+  keywords: []
 - name: Transfers
   kind: transfer
   description: Money moved between accounts or sent to/received from people (IBFT, Raast, wallets)
