@@ -40,10 +40,10 @@ class ProfileDraft(BaseModel):
     currency_tokens: list[str] = Field(description="How the currency is written before amounts, e.g. ['PKR', 'Rs.']")
     debit_words: list[str] = Field(description="Words in the text that mean money left the account, e.g. ['debited']")
     credit_words: list[str] = Field(description="Words that mean money came in, e.g. ['received', 'credited']")
-    signature_phrase: str = Field(description="A short exact phrase (3-8 words) copied from the text that appears in EVERY sample")
+    signature_phrase: str | None = Field(None, description="A short exact phrase (3-8 words) copied from the text that appears in EVERY sample, or null if there is none")
     date_key: str | None = Field(None, description="Label before the date if written as 'Label : value', else null")
-    date_example: str = Field(description="The date exactly as written in the first sample")
-    date_format: str = Field(description="Python strptime format of date_example, e.g. '%d-%b-%Y' for 26-Nov-2026")
+    date_example: str | None = Field(None, description="The date exactly as written in the first sample that has one, or null if no sample shows a date")
+    date_format: str | None = Field(None, description="Python strptime format of date_example, e.g. '%d-%b-%Y' for 26-Nov-2026, or null")
     time_key: str | None = Field(None, description="Label before the time if 'Label : value', else null")
     merchant_keys: list[str] = Field(default_factory=list, description="Labels whose value is the merchant/payee")
     merchant_after_word: str | None = Field(None, description="If there are no labels: the word right before the merchant name, e.g. 'at' (several: 'to|from')")
@@ -96,46 +96,69 @@ def draft_to_profile(d: ProfileDraft, sender: str | None = None) -> BankProfile:
         keys = [k.strip().rstrip(":").strip() for k in keys if k]
         if keys:
             fields[target] = keys
+    sms = bool(sender and sender.startswith("sms:"))
     return BankProfile(
         id=slug,
         name=d.bank_name,
         currency=d.currency.upper(),
         match={"senders": [sender] if sender else [],
-               "body_regex": ["(?i)" + re.escape(d.signature_phrase.strip())]},
+               "body_regex": ["(?i)" + re.escape(d.signature_phrase.strip())] if d.signature_phrase else []},
         ignore_regex=[r"(?i)\bOTP\b", "(?i)one[- ]time password"],
         amount_regex=rf"(?i)(?P<currency>{tokens})\s*(?P<amount>[\d,]+(?:\.\d{{1,2}})?)",
         account_regex=r"(?i)(?:account|a/c|card)(?:\s+(?:no\.?|number|ending(?:\s+(?:in|with))?))?\s*(?P<account>[xX*]*\d{3,})",
         direction_words={"debit": [w.lower() for w in d.debit_words], "credit": [w.lower() for w in d.credit_words]},
         fields=fields,
-        date_regex=format_to_regex(d.date_format),
+        date_regex=format_to_regex(d.date_format) if d.date_format else None,
+        date_from_arrival=sms,  # emails need a date in the text
         time_regex=r"\b\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AaPp][Mm])?\b",
         merchant_regex=(rf"(?i)\b(?:{'|'.join(re.escape(w) for w in d.merchant_after_word.split('|') if w)})\s+"
                         r"(?P<merchant>[A-Z0-9][A-Za-z0-9&.'\- ]{2,40}?)"
                         r"(?=\s+(?:on|dated|from|to|in|via|at|ref|tid)\b|\s+\d|,|\.(?:\s|$)|$)"
                         if d.merchant_after_word and not d.merchant_keys else None),
-        date_formats=list(dict.fromkeys([d.date_format, "%d-%b-%Y", "%d/%m/%Y", "%Y-%m-%d"])),
+        date_formats=list(dict.fromkeys([f for f in (d.date_format, "%d-%b-%Y", "%d/%m/%Y", "%Y-%m-%d") if f])),
         time_formats=["%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M%p"],
     )
 
 
-def check_profile(profile: BankProfile, samples: list[str], expected: list[dict] | None = None) -> list[str]:
-    """Run the profile on every sample; return human-readable problems (empty = all good).
+def check_profile(profile: BankProfile, samples: list[str], expected: list[dict] | None = None,
+                  sender: str | None = None) -> list[str]:
+    """Run the profile on every sample; return human-readable problems (empty = all good)."""
+    unread, wrong = check_profile_detail(profile, samples, expected, sender)
+    return unread + wrong
+
+
+def profile_verdict(profile: BankProfile, samples: list[str], expected: list[dict] | None = None,
+                    sender: str | None = None) -> tuple[bool, list[str]]:
+    """Good enough to suggest? Nothing may be read WRONG; a sample it can't read is fine
+    (the local model reads that kind), as long as it reads at least half of them."""
+    unread, wrong = check_profile_detail(profile, samples, expected, sender)
+    read = len(samples) - len(unread)
+    return (not wrong and read >= max(1, (len(samples) + 1) // 2)), unread + wrong
+
+
+def check_profile_detail(profile: BankProfile, samples: list[str], expected: list[dict] | None = None,
+                         sender: str | None = None) -> tuple[list[str], list[str]]:
+    """(samples it can't read, samples it reads wrong) as human-readable problems.
 
     `expected` (optional) holds what the LLM extracted from each sample earlier.
     The regex result must agree with it on amount, direction and date - two
-    independent methods agreeing is strong evidence the profile is right."""
-    problems = []
+    independent methods agreeing is strong evidence the profile is right.
+    `sender` (e.g. 'sms:8558') is matched like a real message's sender."""
+    unread, problems = [], []
     for n, text in enumerate(samples, 1):
-        if not profile.matches(None, text):
-            problems.append(f"sample {n}: signature phrase not found - pick a phrase present in every sample")
+        if not profile.matches(sender, text):
+            unread.append(f"sample {n}: not recognised - neither the sender nor the phrase matches")
             continue
         try:
             fields = profile.parse(text)
         except ParseError as exc:
-            problems.append(f"sample {n}: {exc}")
+            unread.append(f"sample {n}: {exc}")
             continue
-        amount_text = f"{fields['amount']:,.2f}"
-        if amount_text not in text and str(fields["amount"]) not in text.replace(",", ""):
+        amt = fields["amount"]
+        plain = text.replace(",", "")
+        # "Rs. 260", "Rs 260.00", "Rs 1,200.5": any of these spellings is the parsed amount.
+        if not any(re.search(rf"(?<![\d.]){re.escape(v)}(?![\d])", plain)
+                   for v in {f"{amt:.2f}", f"{amt:.1f}", f"{amt:g}", str(int(amt)) if amt == int(amt) else ""} if v):
             problems.append(f"sample {n}: parsed amount {fields['amount']} does not appear in the text")
         if expected and n <= len(expected):
             exp = expected[n - 1]
@@ -147,7 +170,7 @@ def check_profile(profile: BankProfile, samples: list[str], expected: list[dict]
             if exp.get("txn_date") and exp["txn_date"] != fields.get("txn_date"):
                 problems.append(f"sample {n}: date {fields.get('txn_date')} but expected {exp['txn_date']} "
                                 "- check date_format")
-    return problems
+    return unread, problems
 
 
 # ------------------------------------------------- inference from examples
@@ -196,8 +219,9 @@ def infer_draft(samples: list[str], expected: list[dict], sender: str | None = N
     """Build a ProfileDraft from samples whose correct fields are already known. No LLM."""
     if not samples or len(samples) != len(expected):
         return None
+    sms = bool(sender and sender.startswith("sms:"))
     signature = _common_phrase(samples)
-    if not signature:
+    if not signature and not sms:  # an SMS parser is recognised by its sender instead
         return None
 
     tokens: set[str] = set()
@@ -221,11 +245,14 @@ def infer_draft(samples: list[str], expected: list[dict], sender: str | None = N
     if set(debit_words) & set(credit_words):
         return None
 
+    # The date format that reproduces every known date. SMS alerts often have no
+    # date (the message's arrival is used): only samples with a date count there.
+    dated = [(t, e) for t, e in zip(samples, expected) if e.get("txn_date")] if sms else list(zip(samples, expected))
     date_format = date_example = None
-    for fmt in DATE_FORMATS:
+    for fmt in DATE_FORMATS if dated else []:
         pattern = format_to_regex(fmt)
         ok, first = True, None
-        for text, exp in zip(samples, expected):
+        for text, exp in dated:
             hits = [m.group(0) for m in re.finditer(pattern, text)
                     if _parses_to(m.group(0), fmt, exp.get("txn_date"))]
             if not hits:
@@ -235,7 +262,7 @@ def infer_draft(samples: list[str], expected: list[dict], sender: str | None = N
         if ok:
             date_format, date_example = fmt, first
             break
-    if not date_format:
+    if not date_format and not sms:
         return None
 
     merchants = [e.get("merchant") for e in expected]
@@ -256,7 +283,8 @@ def infer_draft(samples: list[str], expected: list[dict], sender: str | None = N
     return ProfileDraft(
         bank_name=name.upper() if len(name) <= 4 else name.title(),
         currency=currency, currency_tokens=sorted(tokens), debit_words=debit_words, credit_words=credit_words,
-        signature_phrase=signature, date_key=_key_for(samples, [_raw_date(t, date_format) for t in samples]),
+        signature_phrase=signature,
+        date_key=_key_for(samples, [_raw_date(t, date_format) for t in samples]) if date_format and not sms else None,
         date_example=date_example, date_format=date_format,
         time_key=_key_for(samples, [e.get("txn_time") for e in expected]),
         merchant_keys=merchant_keys, merchant_after_word=after_word,
@@ -304,6 +332,8 @@ def build_profile_agent(model):
 
     def draft(state: BuilderState) -> dict:
         if structured is None:
+            if state.get("profile_yaml"):  # keep the no-model draft and its real problems
+                return {"attempts": MAX_ATTEMPTS, "log": ["no model to improve the draft"]}
             raise RuntimeError("no model available for drafting")
         samples = "\n\n".join(f"--- sample {i} ---\n{s.strip()}" for i, s in enumerate(state["samples"], 1))
         prompt = f"Sample alert emails from one bank:\n\n{samples}"
@@ -319,12 +349,13 @@ def build_profile_agent(model):
         try:
             profile = draft_to_profile(ProfileDraft.model_validate(state["draft"]), state.get("sender"))
             profile = add_balance(profile, state["samples"])
-            problems = check_profile(profile, state["samples"], state.get("expected"))
+            passed, problems = profile_verdict(profile, state["samples"], state.get("expected"),
+                                               state.get("sender"))
         except Exception as exc:
             return {"problems": [f"invalid draft: {exc}"], "passed": False, "log": [f"build failed: {exc}"]}
         data = profile.model_dump(exclude_none=True)
         text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
-        return {"profile_yaml": text, "problems": problems, "passed": not problems,
+        return {"profile_yaml": text, "problems": problems, "passed": passed,
                 "log": ["all samples parsed" if not problems else f"{len(problems)} problem(s)"]}
 
     def route(state: BuilderState) -> str:
@@ -505,3 +536,21 @@ def try_on_messages(profile: BankProfile, messages: list[tuple[str | None, str]]
         rows.append(row)
     took = time.perf_counter() - started
     return {"counts": counts, "rows": rows, "ms_per_message": took * 1000 / max(len(messages), 1)}
+
+
+def starter_profile(name: str, sender_key: str | None) -> BankProfile:
+    """A generic parser to start from in the workshop: any 'Rs/PKR amount', the usual
+    direction words, the arrival date for SMS. Edit it to fit the sender's messages."""
+    sms = bool(sender_key and sender_key.startswith("sms:"))
+    return BankProfile(
+        id=re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "my_account",
+        name=name,
+        match={"senders": [sender_key] if sender_key else []},
+        ignore_regex=[r"(?i)\bOTP\b", "(?i)one[- ]time password"],
+        amount_regex=r"(?i)(?P<currency>PKR|Rs\.?)\s*(?P<amount>[\d,]+(?:\.\d{1,2})?)",
+        direction_words={"debit": ["sent", "paid", "purchased", "transferred", "deducted", "debited"],
+                         "credit": ["received", "added", "credited", "deposited"]},
+        date_regex=None if sms else format_to_regex("%d-%b-%Y"),
+        date_from_arrival=sms,
+        balance_regex=BALANCE_REGEX,
+    )

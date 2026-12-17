@@ -46,6 +46,8 @@ class Transaction(BaseModel):
     notes: str | None = None
     # The account balance the alert reports after this transaction, when it shows one.
     balance_after: float | None = Field(None, description="Balance after this transaction, if the alert shows it")
+    # One of your accounts (Settings -> Accounts). Set by you; otherwise linked by its rules when stored.
+    account_id: int | None = None
     # The alert as received (email/SMS text), kept locally so your category rules
     # can match details the cleaned fields drop, such as a 1BILL consumer number.
     source_text: str | None = Field(None, max_length=20_000)

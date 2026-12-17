@@ -44,17 +44,21 @@ class Pipeline:
         return result
 
     def process_text(self, text: str, sender: str | None = None, subject: str | None = None,
-                     source_id: str | None = None, origin: str = "email", received_at: str | None = None) -> dict:
-        """Process one email/SMS body. Safe to call twice: the second run is a no-op."""
+                     source_id: str | None = None, origin: str = "email", received_at: str | None = None,
+                     source_name: str | None = None) -> dict:
+        """Process one email/SMS body. Safe to call twice: the second run is a no-op, except
+        that a `source_name` (bank / wallet name) is given to its stored row if it had none.
+        `source_name` names transactions the local model reads; a parser's own name wins."""
         source_id = source_id or "text:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         if self.store.is_processed(source_id):
-            return {"status": "already_processed"}
+            named = self.store.name_source(source_id, source_name) if source_name else 0
+            return {"status": "already_processed", "named": named}
         thread_id = f"msg:{source_id}"
         # A retry after an LLM error must start from a clean state, not the old checkpoint.
         self.checkpointer.delete_thread(thread_id)
         result = self._run(
             {"origin": origin, "source_id": source_id, "sender": sender, "subject": subject, "text": text,
-             "received_at": received_at},
+             "received_at": received_at, "source_name": source_name},
             thread_id=thread_id,
         )
         detail = "; ".join(result.get("errors") or []) or None
@@ -124,15 +128,17 @@ class Pipeline:
         return check_llm(self.cfg.llm)
 
     # -------------------------------------------- profile suggestions
-    def suggest_profiles(self, min_samples: int = 3, model=None, progress=print) -> list[dict]:
+    def suggest_profiles(self, min_samples: int = 3, model=None, progress=print,
+                         keys: list[str] | None = None) -> list[dict]:
         """For every unknown sender with enough LLM-read samples, let the profile
         builder agent draft a regex profile and test it against those samples.
         Passing drafts are saved as 'pending' suggestions for the user to approve."""
-        from .profile_builder import build_profile_agent
+        from .profile_builder import build_profile_agent, finalize_profile, profile_to_yaml
 
         made = []
-        for key in self.store.senders_needing_profile(min_samples):
-            samples = self.store.llm_samples(key, limit=5)
+        for key in keys if keys is not None else self.store.senders_needing_profile(min_samples):
+            # Up to 10: senders such as wallets write many kinds of message.
+            samples = self.store.llm_samples(key, limit=10)
             progress(f"Drafting a bank profile for {key} from {len(samples)} samples...")
             agent = build_profile_agent(model or self.llm.model)
             try:
@@ -141,6 +147,10 @@ class Pipeline:
                                        "sender": key, "attempts": 0})
             except Exception as exc:
                 result = {"problems": [f"agent error: {exc}"[:300]], "passed": False}
+            # Named as you named the sender on the Import page (e.g. JazzCash), like its transactions.
+            if result.get("profile_yaml") and (name := self.store.get_setting(f"source_name:{key}")):
+                channel = "sms" if key.startswith("sms:") else "email"
+                result["profile_yaml"] = profile_to_yaml(finalize_profile(result["profile_yaml"], name, channel, key))
             status = "pending" if result.get("passed") else "failed"
             total = len(self.store.llm_samples(key, limit=10_000))
             self.store.save_suggestion(key, result.get("profile_yaml"), result.get("problems") or [], status, total)
@@ -236,10 +246,17 @@ class Pipeline:
         import yaml
         from .config import user_profiles_dir
 
+        from .profile_builder import finalize_profile, profile_to_yaml
+
         [sugg] = [s for s in self.store.list_suggestions(None) if s["sender_key"] == sender_key]
-        pid = yaml.safe_load(sugg["profile_yaml"])["id"]
+        text = sugg["profile_yaml"]
+        # Named as you named the sender on the Import page, even if you did that after it was drafted.
+        if name := self.store.get_setting(f"source_name:{sender_key}"):
+            channel = "sms" if sender_key.startswith("sms:") else "email"
+            text = profile_to_yaml(finalize_profile(text, name, channel, sender_key))
+        pid = yaml.safe_load(text)["id"]
         path = user_profiles_dir() / f"{pid}.yaml"
-        path.write_text(sugg["profile_yaml"], encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
         self.store.set_suggestion_status(sender_key, "accepted")
         self.reload_profiles()
         return str(path)

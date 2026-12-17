@@ -216,6 +216,28 @@ want can be removed under *Profiles in use*. Make sure **Your own accounts**
 (Settings → Categories) lists the names your bank and wallet use for you, so
 money moved between them is a transfer, not spending or income.
 
+### Your accounts and wallets
+
+Settings → **Accounts** lists the accounts you have, e.g. *Meezan* (bank),
+*JazzCash* and *Easypaisa* (wallets). For each one:
+
+- **Comes from**: the bank or wallet name its transactions carry, which is
+  the parser's name (the info box lists the names found in your transactions).
+  Choose several if, for example, a wallet has one parser for email and one for SMS.
+- **Last digits** (optional): only when you have two accounts with the same
+  bank. Transactions whose account or card number ends with them go to that account.
+- **Starting balance** and **On**: what the account held on that day, before
+  that day's transactions. It's used for account balances.
+
+After you save, a preview lists the stored transactions that would be linked,
+and **Link** links them. New transactions are linked as they arrive. Manual
+entries and cash stay unlinked unless you pick an account.
+
+On the Transactions page, the **Account** column shows each transaction's
+account, and you can change it there. The rules never undo a change you make.
+The Add form has an Account choice too. Removing an account
+keeps its transactions; they are just unlinked.
+
 All commands: `expense-agg --help`.
 
 | Command | What it does |
@@ -274,6 +296,10 @@ schtasks /Create /TN "ExpenseAggFetch" /SC MINUTE /MO 30 /TR "\"C:\code\personal
   phone SMS-backup app): dashboard → **Import**, or `expense-agg import sms.csv`.
   No conversion needed. The app recognizes the file, lists the senders and ticks
   the ones that look like banks (short codes or names, not phone numbers).
+  Check each sender's **Bank / wallet** name (filled from the file's `Name`
+  column, e.g. *JazzCash* for `8558`). It is stored with the sender's
+  transactions, so the Transactions page can show and filter them, and
+  Settings → Accounts can link them.
   A quick regex check first skips messages that are not transactions, so the
   LLM's time goes only to the ones that matter. It skips messages with no
   amount (PKR, Rs, Rs.), OTP/PIN codes, failed or declined payments,
@@ -283,7 +309,13 @@ schtasks /Create /TN "ExpenseAggFetch" /SC MINUTE /MO 30 /TR "\"C:\code\personal
   message is read by the agent exactly like an email:
   regex for known formats, the local LLM for others. Messages without a date
   use the time they arrived. After 5 LLM reads from the same sender, the agent
-  tries to learn a regex profile; approve it and the rest import instantly. A
+  tries to learn a regex profile (named as you named the sender); approve it
+  and the rest import instantly. Senders such as wallets write many kinds of
+  message: a parser that reads most kinds without mistakes is suggested, and
+  the kinds it can't read go to the local model. If the agent can't learn one,
+  Settings → Bank profiles → *Parsers the app couldn't learn* opens its
+  messages in the Parser workshop so you can finish it. Importing a file again
+  names transactions you imported earlier without a name. A
   transaction you got both by email and by SMS is stored once. To clean up older duplicates, use Settings → Data →
   *Duplicates between email and SMS* (or `expense-agg dedupe`). Importing the
   same file again adds nothing. In the terminal, choose senders with

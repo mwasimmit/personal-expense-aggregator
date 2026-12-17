@@ -142,14 +142,15 @@ def test_profile_that_disagrees_with_llm_reads_is_rejected():
 
 
 def test_failed_inference_falls_back_to_llm_and_waits_for_more_samples(make_pipeline):
-    # Samples that share no common phrase -> inference gives up -> LLM drafts (badly) -> 'failed'
+    # Samples that share no common phrase -> inference gives up -> LLM drafts (badly: a date
+    # format that reads no sample) -> 'failed'. The parser would match by sender; that's not enough.
     p = make_pipeline(FakeLLM(read_hbl))
     odd = ["Rs. 3,450.50 at CHASE UP F-10 on 27/11/2026 14:22 card used",
            "Card 4321 used: Rs. 999.00 at KFC BLUE AREA on 28/11/2026",
            "Purchase alert - Rs. 12,000.00 at DARAZ PK on 29/11/2026 09:10"]
     for i, text in enumerate(odd):
         p.process_text(text, sender="alerts@odd.com", source_id=f"<o{i}>")
-    bad = GOOD_DRAFT.model_copy(update={"signature_phrase": "null"})
+    bad = GOOD_DRAFT.model_copy(update={"signature_phrase": "null", "date_format": "%Y-%m-%d"})
     assert p.suggest_profiles(model=FakeChat(bad), progress=lambda *_: None)[0]["status"] == "failed"
     assert p.store.list_suggestions("pending") == []
     assert p.suggest_profiles(model=FakeChat(GOOD_DRAFT), progress=lambda *_: None) == []  # waits for 3 more

@@ -85,6 +85,8 @@ class BankProfile(BaseModel):
     # A "Key : Value" line can be used instead: fields: {balance: [Available Balance]}.
     balance_regex: str | None = None
     date_formats: list[str] = Field(default_factory=lambda: ["%d-%b-%Y"])
+    # Many SMS alerts have no date: then the date (and time) the message arrived is used.
+    date_from_arrival: bool = False
     time_formats: list[str] = Field(default_factory=lambda: ["%H:%M"])
     mode_labels: list[ModeLabel] = Field(default_factory=list)
     # When there is no "Mode" line: labels matched against the sentence that
@@ -152,9 +154,10 @@ class BankProfile(BaseModel):
         if balance is not None and (num := _NUMBER.search(str(balance))):
             out["balance_after"] = float(num.group(0).replace(",", ""))
 
-        if "date" not in out:
+        if "date" in out:
+            out["txn_date"] = self._parse_dt(out.pop("date"), self.date_formats).date().isoformat()
+        elif not self.date_from_arrival:
             raise ParseError("transaction date not found")
-        out["txn_date"] = self._parse_dt(out.pop("date"), self.date_formats).date().isoformat()
         if "time" in out:
             try:
                 out["txn_time"] = self._parse_dt(out.pop("time"), self.time_formats).time().strftime("%H:%M")
