@@ -95,6 +95,7 @@ merchant_regex: '(?i)\bat\s+(?P<merchant>[A-Z0-9][A-Za-z0-9&.\- ]{2,40}?)(?=\s+o
 balance_regex: '(?i)\bavl\.?\s*bal(?:ance)?[\s:]*(?:Rs\.?|PKR)?\s*(?P<balance>\d[\d,]*(?:\.\d{1,2})?)'
 
 date_formats: ['%d-%b-%Y', '%d/%m/%Y']  # Python strptime formats, tried in order
+date_from_arrival: false    # true for SMS alerts without a date: use when the SMS arrived
 time_formats: ['%H:%M', '%I:%M %p']
 
 mode_labels:                # raw "Mode" text -> standard payment method

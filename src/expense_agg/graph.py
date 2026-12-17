@@ -46,6 +46,7 @@ class PipelineState(TypedDict, total=False):
     subject: str | None
     text: str | None          # email/SMS body as plain text
     received_at: str | None   # when the email/SMS arrived (ISO); fallback date/time
+    source_name: str | None   # bank / wallet the sender is (e.g. JazzCash), for model-read messages
     manual: dict | None       # already-structured fields (manual form / CSV row)
     # ---- working data
     profile_id: str | None
@@ -105,6 +106,8 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
         fields["txn_time"] = fields.pop("time")
         if prof := by_id.get(state.get("profile_id") or ""):
             fields["bank"] = prof.name
+        elif state.get("source_name"):
+            fields["bank"] = state["source_name"]
 
         # Grounding checks: never trust LLM output that is not in the source text.
         text = state.get("text") or ""

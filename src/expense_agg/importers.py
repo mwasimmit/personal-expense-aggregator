@@ -145,7 +145,11 @@ def detect_message_columns(columns: list[str]) -> dict[str, str] | None:
     text = pick(_TEXT_COLS)
     if not text or pick(["amount", "debit", "credit"]):
         return None
-    return {"text": text, "sender": pick(_SENDER_COLS), "datetime": pick(_DATE_COLS)}
+    sender = pick(_SENDER_COLS)
+    # A separate name column ("Contact: 8558, Name: JazzCash") names the bank or wallet.
+    name = next((lowered[n] for n in ("name", "contact name", "display name")
+                 if n in lowered and lowered[n] != sender), None)
+    return {"text": text, "sender": sender, "datetime": pick(_DATE_COLS), "name": name}
 
 
 def mentions_amount(text: str, currency: str = "PKR") -> bool:
@@ -170,7 +174,7 @@ _NOISE = [
 # One of these must appear: wording banks use for money that actually moved.
 _TXN_WORDS = (r"\b(debit(ed)?|credit(ed)?|sent|received|paid|payment|withdrawn|withdrawal|transfer(red)?"
               r"|deposit(ed)?|deducted|purchased?|spent|charged|refund(ed)?|revers(ed|al)|txn|trx"
-              r"|transaction|cash ?out|cash ?in|cheque|clearing)\b")
+              r"|transaction|cash ?out|cash ?in|cheque|clearing|added)\b")
 
 
 SKIP_LABELS = {"no_amount": "with no amount", "otp": "OTP/PIN codes", "failed": "failed or declined",
@@ -214,6 +218,13 @@ def message_senders(df: pd.DataFrame, cols: dict[str, str], currency: str = "PKR
                                    to_read=("to_read", "sum"))
            .reset_index().sort_values(["to_read", "with_amount"], ascending=False))
     out["suggested"] = (out["to_read"] >= 1) & ~out["contact"].map(looks_like_person)
+    # The bank / wallet name for each sender: the export's name column if it has one.
+    names = {}
+    if cols.get("name"):
+        given = pd.DataFrame({"contact": _contacts(df, cols), "name": df[cols["name"]].map(_clean)})
+        given = given[given["name"] != ""]
+        names = given.groupby("contact")["name"].agg(lambda s: s.value_counts().index[0]).to_dict()
+    out["name"] = out["contact"].map(lambda c: names.get(c) or ("" if looks_like_person(c) else c))
     return out
 
 
@@ -252,8 +263,8 @@ def count_reader(counts: dict[str, int], result: dict) -> None:
 
 def import_messages(pipeline, df: pd.DataFrame, cols: dict[str, str], contacts: set[str] | None = None,
                     dayfirst: bool = True, progress: Callable[[int, int, str], None] | None = None,
-                    learn_every: int = 5, on_suggestion: Callable[[list[dict]], bool] | None = None
-                    ) -> dict[str, int]:
+                    learn_every: int = 5, on_suggestion: Callable[[list[dict]], bool] | None = None,
+                    names: dict[str, str] | None = None) -> dict[str, int]:
     """Run each SMS through the agent. Returns status counts.
 
     * Only messages from `contacts` (all when None) that pass `skip_reason` are read:
@@ -265,7 +276,13 @@ def import_messages(pipeline, df: pd.DataFrame, cols: dict[str, str], contacts: 
       called; if it returns False the import stops so the user can approve the
       profile first (the rest then runs on regex, far faster). The result then
       has a 'stopped_for_profile' count.
+    * `names` gives each sender's bank / wallet name (e.g. {'8558': 'JazzCash'}). Messages
+      read by the local model are stored under it; messages imported earlier without a
+      name get it now (counted as 'named').
     """
+    names = {c: n.strip() for c, n in (names or {}).items() if n and n.strip()}
+    for contact, name in names.items():  # remembered, so a parser learned later gets the same name
+        pipeline.store.set_setting(f"source_name:sms:{contact.lower()}", name)
     currency = pipeline.cfg.currency
     counts: dict[str, int] = {}
     rows = []
@@ -286,9 +303,11 @@ def import_messages(pipeline, df: pd.DataFrame, cols: dict[str, str], contacts: 
         received = _received(when, dayfirst)
         key = hashlib.sha256(f"{received}|{contact}|{text}".encode("utf-8")).hexdigest()[:16]
         result = pipeline.process_text(text, sender=f"sms:{contact.lower()}", source_id=f"sms:{key}",
-                                       origin="sms", received_at=received)
+                                       origin="sms", received_at=received, source_name=names.get(contact))
         status = result.get("status", "unknown")
         counts[status] = counts.get(status, 0) + 1
+        if result.get("named"):
+            counts["named"] = counts.get("named", 0) + result["named"]
         count_reader(counts, result)
         if progress:
             progress(i + 1, len(rows), status)

@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS transactions (
     notes               TEXT,
     source_text         TEXT,
     balance_after       REAL,
+    account_id          INTEGER,               -- your account (accounts.id) it belongs to
+    account_source      TEXT,                  -- rule | user: who linked it
     created_at          TEXT NOT NULL,
     updated_at          TEXT
 );
@@ -112,6 +114,19 @@ CREATE TABLE IF NOT EXISTS category_rules (
     created_at TEXT NOT NULL
 );
 
+-- Your own bank accounts and wallets. Transactions are linked to one by the
+-- parser name stored in transactions.bank (and the last digits, if given).
+CREATE TABLE IF NOT EXISTS accounts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT NOT NULL UNIQUE,
+    kind            TEXT NOT NULL DEFAULT 'bank',   -- bank | wallet
+    sources         TEXT NOT NULL DEFAULT '[]',     -- JSON list of bank / wallet names in alerts
+    digits          TEXT,                           -- last digits of the account or phone number
+    opening_balance REAL NOT NULL DEFAULT 0,
+    opening_date    TEXT,
+    created_at      TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -124,7 +139,7 @@ TXN_COLUMNS = [
     "id", "txn_date", "txn_time", "amount", "currency", "direction", "account", "mode",
     "merchant", "description", "reference", "bank", "category", "category_source",
     "category_confidence", "category_reason", "origin", "source_id", "notes",
-    "source_text", "balance_after", "created_at", "updated_at",
+    "source_text", "balance_after", "account_id", "account_source", "created_at", "updated_at",
 ]
 
 
@@ -149,6 +164,8 @@ class Store:
             ("processed_messages", "attempts INTEGER NOT NULL DEFAULT 1"),
             ("transactions", "source_text TEXT"),  # the alert as received, for your category rules
             ("transactions", "balance_after REAL"),  # balance the alert reports, if any
+            ("transactions", "account_id INTEGER"),
+            ("transactions", "account_source TEXT"),
         ]:
             try:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
@@ -223,6 +240,12 @@ class Store:
         txn_id = txn.fingerprint()
         row = txn.model_dump(mode="json")
         row.update(id=txn_id, created_at=_now(), updated_at=None)
+        if row.get("account_id"):
+            row["account_source"] = "user"
+        else:
+            from .accounts import list_accounts, match_account
+            if found := match_account(list_accounts(self), row.get("bank"), row.get("account")):
+                row.update(account_id=found, account_source="rule")
         cols = [c for c in TXN_COLUMNS if c in row]
         self.conn.execute(
             f"INSERT OR IGNORE INTO transactions ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
@@ -239,6 +262,14 @@ class Store:
         sets = ", ".join(f"{k}=?" for k in allowed)
         self.conn.execute(f"UPDATE transactions SET {sets} WHERE id=?", [*allowed.values(), txn_id])
         self.conn.commit()
+
+    def name_source(self, source_id: str, name: str) -> int:
+        """Give the bank / wallet name to the row stored from this message, if it has none.
+        Returns 1 when a row was named."""
+        n = self.conn.execute("UPDATE transactions SET bank=? WHERE source_id=? AND (bank IS NULL OR bank='')",
+                              (name, source_id)).rowcount
+        self.conn.commit()
+        return n
 
     def delete_transaction(self, txn_id: str) -> None:
         self.conn.execute("DELETE FROM transactions WHERE id=?", (txn_id,))

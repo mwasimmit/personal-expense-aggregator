@@ -62,12 +62,16 @@ def start_job(kind: str, title: str, work) -> None:
     st.rerun()
 
 
+NO_SOURCE = "(not named)"
+
+
 def describe_counts(counts: dict[str, int]) -> str:
     """{'stored': 5, 'skipped_otp': 1} -> '5 stored, 1 skipped (OTP/PIN codes)'."""
     from expense_agg.importers import SKIP_LABELS
 
     names = {"stored": "stored", "pending_review": "sent to Review", "duplicate": "duplicates (already stored)",
              "already_processed": "already imported", "not_transaction": "not transactions",
+             "named": "imported earlier and now given their bank / wallet name",
              "stopped_for_profile": "left for after you approve the profile",
              "llm_error": "failed (LLM not reachable)", "invalid": "unreadable", "discarded": "discarded",
              "still_in_review": "still in Review (the LLM was not sure)"}
@@ -329,18 +333,22 @@ def transactions():
         st.info("No transactions yet.")
         return
     names = P.store.category_names()
-    f1, f2, f3, f4 = st.columns([2, 2, 1, 2])
+    f1, f2, f3, f4, f5 = st.columns([2, 2, 2, 1, 2])
     lo, hi = df["txn_date"].min().date(), df["txn_date"].max().date()
     dates = f1.date_input("Dates", (lo, hi), min_value=lo, max_value=hi)
     cats = f2.multiselect("Categories", names)
-    direction = f3.selectbox("Type", ["All", "debit", "credit"])
-    search = f4.text_input("Search merchant / description")
+    bank_label = df["bank"].fillna("").replace("", NO_SOURCE)
+    banks = f3.multiselect("Bank / wallet", sorted(bank_label.unique()))
+    direction = f4.selectbox("Type", ["All", "debit", "credit"])
+    search = f5.text_input("Search merchant / description")
 
     view = df
     if isinstance(dates, tuple) and len(dates) == 2:
         view = view[(view["txn_date"].dt.date >= dates[0]) & (view["txn_date"].dt.date <= dates[1])]
     if cats:
         view = view[view["category"].isin(cats)]
+    if banks:
+        view = view[bank_label.loc[view.index].isin(banks)]
     if direction != "All":
         view = view[view["direction"] == direction]
     if search:
@@ -349,14 +357,22 @@ def transactions():
 
     st.caption(f"{len(view)} transactions - spent {money(an.spending(view)['amount'].sum())}, "
                f"received {money(an.income(view)['amount'].sum())}")
+    from expense_agg.accounts import list_accounts
+    from expense_agg.edits import NO_ACCOUNT
+    account_ids = {a.name: a.id for a in list_accounts(P.store)}
+    names_by_id = {v: k for k, v in account_ids.items()}
     table = view[["id", "txn_date", "txn_time", "direction", "amount", "category", "merchant", "mode",
-                  "account", "origin", "category_source", "notes"]].copy()
-    for col in ("txn_time", "account", "notes", "mode"):
+                  "bank", "account", "origin", "category_source", "notes"]].copy()
+    for col in ("txn_time", "bank", "account", "notes", "mode"):
         table[col] = table[col].fillna("")
+    if account_ids:  # which of your accounts it belongs to; you can change it
+        table.insert(table.columns.get_loc("account"), "account_name",
+                     view["account_id"].map(names_by_id).fillna(NO_ACCOUNT))
     table.insert(0, "delete", False)
     edited = st.data_editor(
         table, hide_index=True, width="stretch", key="txn_editor",
-        disabled=["id", "txn_date", "txn_time", "direction", "amount", "account", "origin", "category_source"],
+        disabled=["id", "txn_date", "txn_time", "direction", "amount", "bank", "account", "origin",
+                  "category_source"],
         column_config={
             "id": None,
             "delete": st.column_config.CheckboxColumn("Delete", width="small"),
@@ -365,7 +381,12 @@ def transactions():
             "direction": "Type",
             "merchant": "Merchant",
             "mode": "Paid with",
-            "account": "Account",
+            "account_name": st.column_config.SelectboxColumn(
+                "Account", options=[NO_ACCOUNT, *account_ids], required=True,
+                help="Your account or wallet (Settings -> Accounts). A change you make here is kept."),
+            "bank": st.column_config.TextColumn("Bank / wallet", help="Named by the parser that read the alert, "
+                                                "or the name you gave its sender on the Import page"),
+            "account": st.column_config.TextColumn("A/C no.", help="The account or card number in the alert"),
             "origin": "Source",
             "notes": "Notes",
             "amount": st.column_config.NumberColumn(f"Amount ({CUR})", format="%,.2f"),
@@ -374,7 +395,7 @@ def transactions():
         },
     )
     from expense_agg.edits import apply_edits, describe_saved, plan_edits
-    plan = plan_edits(table, edited)
+    plan = plan_edits(table, edited, account_ids if account_ids else None)
 
     def save(plan) -> None:
         st.session_state["txn_saved"] = describe_saved(apply_edits(P.store, plan, edited))
@@ -503,7 +524,16 @@ def add():
             mode = c3.selectbox("Paid with", MODES, index=MODES.index("Cash"))
             c1, c2 = st.columns(2)
             category = c1.selectbox("Category", ["(auto-detect)"] + P.store.category_names())
-            account = c2.text_input("Account / card (optional)")
+            from expense_agg.accounts import list_accounts
+            own = {a.name: a.id for a in list_accounts(P.store)}
+            account = None
+            if own:
+                picked = c2.selectbox("Account", ["(none)", *own],
+                                      help="Which of your accounts or wallets paid (Settings -> Accounts)")
+                account_id = own.get(picked)
+            else:
+                account_id = None
+                account = c2.text_input("Account / card (optional)")
             notes = st.text_input("Notes (optional)")
             if st.form_submit_button("Add", type="primary"):
                 if amount <= 0:
@@ -511,7 +541,7 @@ def add():
                 else:
                     fields = {"txn_date": d.isoformat(), "txn_time": t.strftime("%H:%M"), "amount": amount,
                               "direction": direction, "merchant": merchant or None, "mode": mode,
-                              "account": account or None, "notes": notes or None,
+                              "account": account or None, "account_id": account_id, "notes": notes or None,
                               "category": None if category == "(auto-detect)" else category}
                     with st.spinner("Categorizing..."):
                         result = P.add_manual({k: v for k, v in fields.items() if v is not None})
@@ -521,7 +551,8 @@ def add():
         text = st.text_area("Message text", height=180)
         if st.button("Process message", type="primary", disabled=not text.strip()):
             with st.spinner("Reading the message (the local model can take ~30s on CPU)..."):
-                result = P.process_text(text, origin="manual")
+                # A parser for alerts without a date uses when the message arrived: now.
+                result = P.process_text(text, origin="manual", received_at=datetime.now().isoformat())
             show_result(result)
 
 
@@ -587,14 +618,19 @@ def sms_import(df: pd.DataFrame, cols: dict) -> None:
             "known formats by regex, others by the local LLM (about 15 s each). A quick check first skips "
             "messages with no amount, OTP/PIN codes, failed payments, promotions and due reminders.")
     senders = message_senders(df, cols, CFG.currency)
-    st.caption("Tick the senders to import. Banks use short codes or names; phone numbers are usually people.")
+    st.caption("Tick the senders to import, and check each one's bank or wallet name: it is stored with "
+               "its transactions (unless a parser gives its own), so you can tell them apart and link them "
+               "to your accounts. Banks use short codes or names; phone numbers are usually people.")
     picked = st.data_editor(
-        senders.rename(columns={"suggested": "import"}), hide_index=True, width="stretch", key="sms_senders",
+        senders[["suggested", "contact", "name", "messages", "with_amount", "to_read"]]
+        .rename(columns={"suggested": "import"}), hide_index=True, width="stretch", key="sms_senders",
         disabled=["contact", "messages", "with_amount", "to_read"],
         column_config={"contact": "Sender", "messages": "Messages", "with_amount": "With an amount",
                        "to_read": "Look like transactions",
+                       "name": st.column_config.TextColumn("Bank / wallet", help="e.g. JazzCash"),
                        "import": st.column_config.CheckboxColumn("Import?")})
     chosen = set(picked.loc[picked["import"], "contact"])
+    names = {r["contact"]: (r["name"] or "").strip() for _, r in picked.iterrows() if r["import"]}
     dayfirst = st.checkbox("Dates are day-first (26/11/2026)", value=True, key="sms_dayfirst")
     summary = skip_summary(df, cols, chosen, CFG.currency)
     todo = summary.pop("to_read", 0)
@@ -616,7 +652,7 @@ def sms_import(df: pd.DataFrame, cols: dict) -> None:
                 job.learned.extend(m["sender_key"] for m in made)
                 return False  # stop: the user approves the profile, then the rest runs on regex
             return import_messages(pipeline, df, cols, chosen, dayfirst, progress=job.progress,
-                                   on_suggestion=stop_for_profile)
+                                   on_suggestion=stop_for_profile, names=names)
 
         start_job("sms_import", f"SMS import ({todo} messages)", work)
     job_panel(("sms_import",))
@@ -695,7 +731,8 @@ def settings():
 
     st.title("Settings")
     cfg = load_config()
-    t_email, t_model, t_cat, t_prof, t_data = st.tabs(["Email", "Model", "Categories", "Bank profiles", "Data"])
+    t_email, t_model, t_cat, t_prof, t_acc, t_data = st.tabs(
+        ["Email", "Model", "Categories", "Bank profiles", "Accounts", "Data"])
 
     with t_email:
         st.caption("Read-only IMAP access. Use an app password; it is stored in your OS keyring, not in a file.")
@@ -825,9 +862,15 @@ def settings():
         from expense_agg.profiles import ParseError, find_profile
         for s in P.store.list_suggestions("pending"):
             with st.container(border=True):
-                st.markdown(f"**New profile suggested for `{s['sender_key']}`.** The agent wrote and tested it on "
-                            f"{s['sample_count']} emails the LLM had read. Accept it and future emails from this "
-                            "sender are parsed instantly without the LLM.")
+                named = P.store.get_setting(f"source_name:{s['sender_key']}")
+                st.markdown(f"**New parser suggested for `{s['sender_key']}`"
+                            + (f" ({named})" if named else "") + ".** The agent wrote and tested it on "
+                            f"messages the local model had read. Accept it and future messages from this "
+                            "sender are read instantly, without the model. To check it first, accept it and "
+                            "open it in the Parser workshop below.")
+                if s["problems"]:
+                    st.caption("Kinds it can't read yet (the local model reads those): "
+                               + "; ".join(s["problems"][:5]))
                 st.code(s["profile_yaml"], language="yaml")
                 a, r, _ = st.columns([1, 1, 4])
                 if a.button("Accept", key=f"acc_{s['sender_key']}", type="primary"):
@@ -836,6 +879,7 @@ def settings():
                 if r.button("Reject", key=f"rej_{s['sender_key']}"):
                     P.reject_suggestion(s["sender_key"])
                     st.rerun()
+        failed_suggestions()
         add_account_section()
         st.subheader("Profiles in use")
         st.write("Built-in and your own bank profiles (fast regex parsing):")
@@ -863,6 +907,9 @@ def settings():
                 except ParseError as exc:
                     st.error(f"{prof.name} matched but parsing failed: {exc}")
 
+    with t_acc:
+        accounts_section()
+
     with t_data:
         st.write(f"Your data folder: `{app_home()}`")
         st.caption("Back it up by copying this folder. Delete it to start over.")
@@ -870,6 +917,99 @@ def settings():
         duplicates_section()
         st.subheader("Recently processed emails")
         st.dataframe(P.store.processing_log(), hide_index=True, width="stretch")
+
+
+def accounts_section() -> None:
+    """Settings -> Accounts: your bank accounts and wallets, and which transactions belong to each."""
+    from expense_agg.accounts import (Account, apply_links, check_account, delete_account, known_sources,
+                                      link_counts, list_accounts, plan_links, save_account)
+
+    st.subheader("Your accounts")
+    st.caption("Add each bank account and wallet you have. Transactions are linked to an account by the bank or "
+               "wallet name their parser stores (and the last digits, if you have two accounts with one bank). "
+               "The starting balance is used to work out each account's balance.")
+    if note := st.session_state.pop("acc_note", None):
+        st.success(note)
+    accounts = list_accounts(P.store)
+    stored = known_sources(P.store)
+    if accounts:
+        counts = {r["account"]: r["transactions"] for r in link_counts(P.store)}
+        st.dataframe(pd.DataFrame([{
+            "account": a.name, "kind": a.kind, "comes from": ", ".join(a.sources), "digits": a.digits or "",
+            "opening": a.opening_balance, "on": a.opening_date or "", "linked": counts.get(a.name, 0)}
+            for a in accounts]), hide_index=True, width="stretch", column_config={
+            "account": "Account", "kind": "Type", "comes from": "Comes from", "digits": "Last digits",
+            "opening": st.column_config.NumberColumn(f"Starting balance ({CUR})", format="%,.2f"),
+            "on": "On", "linked": "Transactions"})
+        if counts.get("(not linked)"):
+            st.caption(f"{counts['(not linked)']} transaction(s) are not linked to any account (for example "
+                       "cash, manual entries, or a bank you haven't added).")
+    elif stored:
+        st.info("Your transactions come from: " + ", ".join(f"**{b}** ({n})" for b, n in stored.items())
+                + ". Add an account for each to link them.")
+
+    by_name = {a.name: a for a in accounts}
+    pick = st.selectbox("Add or change", ["New account"] + list(by_name), key="acc_pick")
+    acc = by_name.get(pick) or Account(name="")
+    options = list(dict.fromkeys([*acc.sources, *stored, *(p.name for p in P.profiles)]))
+    # A new key after each save empties the form.
+    with st.form(f"acc_form_{acc.id or 'new'}_{st.session_state.get('acc_form_n', 0)}"):
+        c1, c2 = st.columns([2, 1])
+        name = c1.text_input("Name", acc.name, placeholder="e.g. Meezan current account, JazzCash")
+        kind = c2.radio("Type", ["bank", "wallet"], index=["bank", "wallet"].index(acc.kind), horizontal=True,
+                        format_func=str.title)
+        sources = st.multiselect(
+            "Comes from", options, default=acc.sources, accept_new_options=True,
+            help="The bank or wallet name its transactions carry: your parser's name, as shown in the Bank "
+                 "column of the export. You can type a new one.")
+        c1, c2, c3 = st.columns(3)
+        digits = c1.text_input("Last digits (optional)", acc.digits or "", max_chars=8,
+                               help="Only needed when you have two accounts with the same bank: the last "
+                                    "digits of the account, card or phone number in its alerts.")
+        opening = c2.number_input(f"Starting balance ({CUR})", value=float(acc.opening_balance), step=1000.0,
+                                  format="%.2f")
+        on = c3.date_input("On", date.fromisoformat(acc.opening_date) if acc.opening_date else None,
+                           format="DD/MM/YYYY", help="The day the starting balance is for (before that day's "
+                                                     "transactions).")
+        sure = st.checkbox("Remove this account (its transactions stay, unlinked)") if acc.id else False
+        with st.container(horizontal=True):
+            save = st.form_submit_button("Save account", type="primary")
+            remove = st.form_submit_button("Remove") if acc.id else False
+    if save:
+        new = Account(id=acc.id, name=name.strip(), kind=kind, sources=sources, digits=digits.strip() or None,
+                      opening_balance=opening, opening_date=on.isoformat() if on else None)
+        if problem := check_account(new, accounts):
+            st.error(problem)
+        else:
+            save_account(P.store, new)
+            st.session_state["acc_form_n"] = st.session_state.get("acc_form_n", 0) + 1
+            st.session_state["acc_note"] = f"Saved {new.name}. Check the links below."
+            st.rerun()
+    if remove:
+        if not sure:
+            st.warning("Tick *Remove this account* first.")
+        else:
+            n = delete_account(P.store, acc.id)
+            st.session_state.pop("acc_pick", None)
+            st.session_state["acc_note"] = f"Removed {acc.name}; {n} transaction(s) are now unlinked."
+            st.rerun()
+
+    changes = plan_links(P.store)
+    if not changes:
+        if accounts:
+            st.caption("All transactions are linked as your accounts say.")
+        return
+    st.write(f"**{len(changes)} transaction(s) would be linked differently** by your accounts. "
+             "Links you set yourself on the Transactions page are kept.")
+    view = pd.DataFrame(changes).drop(columns=["id", "new_id"])
+    st.dataframe(view, hide_index=True, width="stretch", column_config={
+        "date": st.column_config.DateColumn("Date", format="DD MMM YYYY"),
+        "amount": st.column_config.NumberColumn(f"Amount ({CUR})", format="%,.2f"),
+        "direction": "Type", "merchant": "Merchant", "from": "Comes from", "now": "Now", "will_be": "Will be"})
+    if st.button(f"Link {len(changes)} transaction(s)", type="primary"):
+        n = apply_links(P.store, changes)
+        st.session_state["acc_note"] = f"Linked {n} transaction(s)."
+        st.rerun()
 
 
 def user_profile_ids() -> list[str]:
@@ -881,6 +1021,50 @@ def user_profile_ids() -> list[str]:
         except Exception:
             continue
     return ids
+
+
+def failed_suggestions() -> None:
+    """Senders the agent tried and failed to learn a parser for: open them in the workshop."""
+    from expense_agg.profile_builder import starter_profile, profile_to_yaml
+
+    failed = P.store.list_suggestions("failed")
+    if not failed:
+        return
+    with st.expander(f"Parsers the app couldn't learn ({len(failed)})", icon=":material/help:"):
+        st.caption("The agent tried to learn a parser from messages the local model read, but its draft "
+                   "misread some or read too few of them. Open one in the workshop to finish it yourself: "
+                   "its messages are loaded as samples.")
+        for s in failed:
+            key = s["sender_key"]
+            name = P.store.get_setting(f"source_name:{key}") or key.removeprefix("sms:")
+            c1, c2, c3, c4 = st.columns([3, 1, 1, 1], vertical_alignment="center")
+            c1.markdown(f"**{name}** (`{key}`): " + ("; ".join(s["problems"][:3]) or "no draft"))
+            if c4.button("Try again", key=f"ws_retry_{key}",
+                         help="Let the agent try again now, e.g. after an app update"):
+                with st.spinner("Learning a parser... (can take a few minutes on CPU)"):
+                    made = P.suggest_profiles(progress=lambda *_: None, keys=[key])
+                st.session_state["account_saved"] = (
+                    "A parser is ready for your approval above." if made and made[0]["status"] == "pending"
+                    else "Still couldn't learn one: open it in the workshop to finish it yourself.")
+                st.rerun()
+            if c2.button("Open in workshop", key=f"ws_open_{key}"):
+                samples = [x["text"] for x in P.store.llm_samples(key, limit=MAX_SAMPLES)]
+                channel = "sms" if key.startswith("sms:") else "email"
+                text = s["profile_yaml"] or profile_to_yaml(starter_profile(name, key))
+                from expense_agg.profile_builder import finalize_profile
+                text = profile_to_yaml(finalize_profile(text, name, channel, key))
+                _ws_set(name=name, channel=channel, sender=key.removeprefix("sms:"), samples=samples,
+                        profile_yaml=text, id=yaml_id(text), passed=False, problems=s["problems"], drafted=True)
+                st.session_state["ws_start"] = "New bank or wallet"
+                st.rerun()
+            if c3.button("Dismiss", key=f"ws_dismiss_{key}"):
+                P.reject_suggestion(key)
+                st.rerun()
+
+
+def yaml_id(text: str) -> str:
+    import yaml
+    return (yaml.safe_load(text) or {}).get("id", "")
 
 
 def add_account_section() -> None:
@@ -1034,11 +1218,18 @@ def workshop_edit() -> None:
     ws.update(samples=samples, profile_yaml=text)
     ws.pop("real", None)
     if profile:
-        ws["problems"] = check_profile(profile, samples)
+        ws["problems"] = check_profile(profile, samples, sender=ws_sender_key(ws))
         ws.update(passed=not ws["problems"], preview=preview_profile(profile, samples), id=profile.id)
     else:
         ws.update(passed=False, problems=[error], preview=[])
     st.rerun()
+
+
+def ws_sender_key(ws: dict) -> str | None:
+    """The sender as a real message carries it ('sms:8558', or the email address)."""
+    if not ws.get("sender"):
+        return None
+    return f"sms:{ws['sender'].strip().lower()}" if ws["channel"] == "sms" else ws["sender"].strip()
 
 
 def workshop_real(profile) -> None:

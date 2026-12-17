@@ -31,7 +31,7 @@ SMS = pd.DataFrame([
 
 def test_detects_an_sms_export_and_suggests_bank_senders():
     cols = detect_message_columns(list(SMS.columns))
-    assert cols == {"text": "Content", "sender": "Contact", "datetime": "DateTime"}
+    assert cols == {"text": "Content", "sender": "Contact", "datetime": "DateTime", "name": None}
     assert detect_message_columns(["date", "amount", "merchant"]) is None
     senders = message_senders(SMS, cols).set_index("contact")
     assert bool(senders.loc["8079", "suggested"])

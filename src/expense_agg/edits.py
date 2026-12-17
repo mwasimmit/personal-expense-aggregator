@@ -29,8 +29,12 @@ def _blank(value: Any) -> Any:
     return None if value is None or (isinstance(value, float) and pd.isna(value)) or value == "" else value
 
 
-def plan_edits(before: pd.DataFrame, edited: pd.DataFrame) -> EditPlan:
-    """Compare the table as shown (`before`) with the edited one. Both have an "id" column."""
+NO_ACCOUNT = "(none)"
+
+
+def plan_edits(before: pd.DataFrame, edited: pd.DataFrame, account_ids: dict[str, int] | None = None) -> EditPlan:
+    """Compare the table as shown (`before`) with the edited one. Both have an "id" column.
+    `account_ids` maps account names to ids when the table has an "account_name" column."""
     plan = EditPlan()
     old_rows = before.set_index("id")
     for _, row in edited.iterrows():
@@ -47,6 +51,9 @@ def plan_edits(before: pd.DataFrame, edited: pd.DataFrame) -> EditPlan:
             updates["merchant"] = row["merchant"]
         if _blank(row.get("notes")) != _blank(old.get("notes")):
             updates["notes"] = _blank(row["notes"])
+        if account_ids is not None and "account_name" in row and \
+                (_blank(row["account_name"]) or NO_ACCOUNT) != (_blank(old.get("account_name")) or NO_ACCOUNT):
+            updates.update(account_id=account_ids.get(row["account_name"]), account_source="user")
         if updates:
             plan.updates[row["id"]] = updates
     return plan
