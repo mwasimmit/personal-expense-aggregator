@@ -161,7 +161,7 @@ class Pipeline:
     def _expected_fields(self, text: str) -> dict | None:
         """The LLM's reading of one sample (amount, direction, date), grounded in the
         text, so the profile builder can infer the format instead of guessing it."""
-        from .graph import DATE_IN_TEXT
+        from .dates import check_date
         from .profiles import direction_from_words
 
         try:
@@ -175,7 +175,7 @@ class Pipeline:
         if not any(s in plain for s in {f"{amount:.2f}", f"{amount:g}", str(int(amount))}):
             return None
         out = {"amount": amount, "currency": r.currency, "direction": direction_from_words(text) or r.direction,
-               "txn_date": r.date if DATE_IN_TEXT.search(text) else None}
+               "txn_date": (d.isoformat() if (d := check_date(r.date, text)[0]) else None)}
         for field, value in (("merchant", r.merchant), ("txn_time", r.time), ("reference", r.reference)):
             if value and str(value) in text:  # only values really in the text
                 out[field] = value

@@ -915,6 +915,7 @@ def settings():
         st.caption("Back it up by copying this folder. Delete it to start over.")
         cash_section()
         duplicates_section()
+        wrong_dates_section()
         st.subheader("Recently processed emails")
         st.dataframe(P.store.processing_log(), hide_index=True, width="stretch")
 
@@ -1428,6 +1429,44 @@ def own_accounts_section(cfg) -> None:
         "from": "Now", "to": "Will be", "why": "Why"})
     if st.button(f"Re-file {len(changes)} transaction(s)"):
         st.session_state["own_refiled"] = len(recheck_transfers(P.store, cfg.own_accounts, apply=True))
+        st.rerun()
+
+
+def wrong_dates_section() -> None:
+    """Transactions whose date is not the one written in their alert (a model's guess)."""
+    from expense_agg.dates import fix_dates, wrong_dates
+
+    st.subheader("Dates that don't match their message")
+    if done := st.session_state.pop("dates_fixed", None):
+        st.success(f"Fixed the date of {done} transaction(s).")
+    rows = wrong_dates(P.store)
+    if not rows:
+        st.caption("None found: every transaction's date is the one written in its message.")
+        return
+    st.write(f"**{len(rows)}** transaction(s) have a date that isn't written in their message, usually because "
+             "the local model guessed (often the day you imported). **Use** is the date in the message. A date "
+             "like 12/09/2026 is read day-first (12 Sep); the other reading is shown, and you can change **Use**. "
+             "Untick any row to keep its date.")
+    table = pd.DataFrame(rows)
+    table.insert(0, "change", True)
+    picked = st.data_editor(
+        table[["change", "stored", "fix", "other", "time", "amount", "direction", "merchant", "bank", "message",
+               "id"]],
+        hide_index=True, width="stretch", key="dates_editor",
+        disabled=["stored", "other", "time", "amount", "direction", "merchant", "bank", "message", "id"],
+        column_config={
+            "change": st.column_config.CheckboxColumn("Fix"),
+            "stored": st.column_config.DateColumn("Stored date", format="DD MMM YYYY"),
+            "fix": st.column_config.DateColumn("Use", format="DD MMM YYYY", required=True),
+            "other": "Other reading", "time": "Time",
+            "amount": st.column_config.NumberColumn(f"Amount ({CUR})", format="%,.2f"),
+            "direction": "Type", "merchant": "Merchant", "bank": "Bank / wallet",
+            "message": st.column_config.TextColumn("Message", width="large"), "id": None})
+    chosen = picked[picked["change"]]
+    if st.button(f"Fix {len(chosen)} date(s)", type="primary", disabled=chosen.empty):
+        n = fix_dates(P.store, {r["id"]: pd.Timestamp(r["fix"]).date() for _, r in chosen.iterrows()})
+        st.session_state["dates_fixed"] = n
+        st.session_state.pop("dates_editor", None)
         st.rerun()
 
 
