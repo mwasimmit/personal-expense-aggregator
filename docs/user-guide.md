@@ -308,7 +308,11 @@ schtasks /Create /TN "ExpenseAggFetch" /SC MINUTE /MO 30 /TR "\"C:\code\personal
   shows how many it skipped for each reason before you start. Each remaining
   message is read by the agent exactly like an email:
   regex for known formats, the local LLM for others. Messages without a date
-  use the time they arrived. After 5 LLM reads from the same sender, the agent
+  use the time they arrived. A date from the local LLM is kept only if it is
+  written in the message; otherwise the message's own date is used (a date
+  like 12/09/2026 is matched to when the SMS arrived). To fix rows imported
+  before this check, use Settings → Data → *Dates that don't match their
+  message*. After 5 LLM reads from the same sender, the agent
   tries to learn a regex profile (named as you named the sender); approve it
   and the rest import instantly. Senders such as wallets write many kinds of
   message: a parser that reads most kinds without mistakes is suggested, and

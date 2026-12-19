@@ -27,6 +27,7 @@ from pydantic import ValidationError
 
 from . import categorize as cat
 from .config import AppConfig
+from .dates import check_date
 from .db import Store
 from .models import Transaction, merchant_key, sender_key
 from .profiles import BankProfile, ParseError, direction_from_words, find_profile
@@ -112,11 +113,13 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
         # Grounding checks: never trust LLM output that is not in the source text.
         text = state.get("text") or ""
         notes, force_review = [], False
-        # No date/time in the text at all (common in SMS)? Then a date from the model
-        # is a guess (often "today"): drop it, so validate uses when the message arrived.
-        if fields.get("txn_date") and not DATE_IN_TEXT.search(text):
-            fields["txn_date"] = None
-            notes.append("no date in text -> date the message arrived")
+        # The model's date must be written in the text. A guess (often "today", for an
+        # ambiguous 12/09/2026) is replaced by the text's date nearest to when the message
+        # arrived; no date in the text at all -> validate uses when it arrived.
+        checked, note = check_date(fields.get("txn_date"), text, state.get("received_at"))
+        if note:
+            notes.append(note)
+        fields["txn_date"] = checked.isoformat() if checked else None
         if fields.get("txn_time") and not TIME_IN_TEXT.search(text):
             fields["txn_time"] = None
         # Direction: the wording beats the model ("sent from your A/C" is never income).
