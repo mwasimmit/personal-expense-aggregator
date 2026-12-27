@@ -187,6 +187,8 @@ def review(retry: bool = typer.Option(False, "--retry",
                                       help="First let the LLM categorize every waiting item again (e.g. Ollama was "
                                            "off when they came in). Sure answers are stored; the rest stay.")):
     """Answer pending 'which category is this?' questions in the terminal."""
+    from .categorize import allowed_categories
+
     p = _pipeline()
     if retry:
         counts = p.retry_reviews(progress=console.print)
@@ -201,7 +203,16 @@ def review(retry: bool = typer.Option(False, "--retry",
         console.rule(f"{t['txn_date']}  {t['currency']} {t['amount']:,.2f}  {t['direction']}")
         console.print(f"Merchant: [bold]{t.get('merchant') or '-'}[/]  Mode: {t.get('mode') or '-'}")
         console.print(f"Suggested: [cyan]{item['suggested_category']}[/] ({item.get('reason') or ''})")
-        for i, c in enumerate(item["choices"], 1):
+        direction, choices, suggested = t["direction"], item["choices"], item["suggested_category"]
+        if item.get("direction_unsure"):
+            console.print("[yellow]The message doesn't say whether money came in or went out.[/]")
+            direction = typer.prompt("Type (debit = money out, credit = money in)", default=direction,
+                                     type=click.Choice(["debit", "credit"]))
+            if direction != t["direction"]:
+                choices = [c["name"] for c in allowed_categories(p.store.list_categories(), direction)]
+                suggested = suggested if suggested in choices else choices[-1]
+                console.print(f"Suggested: [cyan]{suggested}[/]")
+        for i, c in enumerate(choices, 1):
             console.print(f"  {i:2}. {c}")
         answer = typer.prompt("Number, Enter = accept suggestion, d = discard, s = skip", default="")
         if answer.lower() == "s":
@@ -209,8 +220,8 @@ def review(retry: bool = typer.Option(False, "--retry",
         if answer.lower() == "d":
             p.resolve_review(item["thread_id"], discard=True)
             continue
-        chosen = item["choices"][int(answer) - 1] if answer.isdigit() else item["suggested_category"]
-        result = p.resolve_review(item["thread_id"], category=chosen)
+        chosen = choices[int(answer) - 1] if answer.isdigit() else suggested
+        result = p.resolve_review(item["thread_id"], category=chosen, direction=direction)
         console.print(f"[green]{result.get('status')}[/] as {chosen}")
 
 

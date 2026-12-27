@@ -312,7 +312,11 @@ schtasks /Create /TN "ExpenseAggFetch" /SC MINUTE /MO 30 /TR "\"C:\code\personal
   written in the message; otherwise the message's own date is used (a date
   like 12/09/2026 is matched to when the SMS arrived). To fix rows imported
   before this check, use Settings → Data → *Dates that don't match their
-  message*. After 5 LLM reads from the same sender, the agent
+  message*. Whether money came in or went out is read from the wording
+  (sent, paid, received, "transaction of PKR 500 with SHOP"...). If a message
+  doesn't say, it waits in **Review**, where you pick the type. To correct a
+  stored one, change **Type** (and the category) on the Transactions page and
+  click *Save changes*. After 5 LLM reads from the same sender, the agent
   tries to learn a regex profile (named as you named the sender); approve it
   and the rest import instantly. Senders such as wallets write many kinds of
   message: a parser that reads most kinds without mistakes is suggested, and

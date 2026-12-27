@@ -83,7 +83,8 @@ Rules:
 - Only use information present in the text. Never invent values; use null when missing.
 - amount is a plain positive number (135496.00, not "135,496.00").
 - direction is "debit" when money left the account (debited, paid, withdrawn, purchase)
-  and "credit" when money came in (received, credited, deposited).
+  and "credit" when money came in (received, credited, deposited). "Your transaction
+  of X with/at SHOP was successful" is a payment to that shop: "debit".
 - date must be YYYY-MM-DD and time HH:MM in 24-hour format.
 - If the text is not a completed money movement (OTP, promotion, failed attempt,
   balance or login alert), set is_transaction to false."""

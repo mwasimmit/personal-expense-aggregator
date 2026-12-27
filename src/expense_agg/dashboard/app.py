@@ -371,14 +371,15 @@ def transactions():
     table.insert(0, "delete", False)
     edited = st.data_editor(
         table, hide_index=True, width="stretch", key="txn_editor",
-        disabled=["id", "txn_date", "txn_time", "direction", "amount", "bank", "account", "origin",
-                  "category_source"],
+        disabled=["id", "txn_date", "txn_time", "amount", "bank", "account", "origin", "category_source"],
         column_config={
             "id": None,
             "delete": st.column_config.CheckboxColumn("Delete", width="small"),
             "txn_date": st.column_config.DateColumn("Date", format="DD MMM YYYY"),
             "txn_time": "Time",
-            "direction": "Type",
+            "direction": st.column_config.SelectboxColumn(
+                "Type", options=["debit", "credit"], required=True,
+                help="debit = money out, credit = money in. Correct it here if the alert was misread."),
             "merchant": "Merchant",
             "mode": "Paid with",
             "account_name": st.column_config.SelectboxColumn(
@@ -440,6 +441,8 @@ def transactions():
 
 # ================================================================== Review
 def review():
+    from expense_agg.categorize import allowed_categories
+
     st.title("Review queue")
     st.caption("The agent was not confident about these. Your answer is saved and remembered for this merchant.")
     job_panel(("review_retry",))
@@ -482,12 +485,18 @@ def review():
                        f"{t['currency']} {t['amount']:,.2f} ({t['direction']})  \n"
                        f"{t['txn_date']} {t.get('txn_time') or ''} - {t.get('mode') or ''} {t.get('account') or ''}")
             a.caption(f"Suggestion: {item['suggested_category']} - {item.get('reason') or ''}")
-            choices = item["choices"]
+            if item.get("direction_unsure"):
+                a.warning("The message doesn't say whether money came in or went out. Check the type.")
+            kind = b.selectbox("Type", ["debit", "credit"], index=int(t["direction"] == "credit"),
+                               key=f"t_{item['thread_id']}",
+                               format_func={"debit": "debit (money out)", "credit": "credit (money in)"}.get)
+            choices = item["choices"] if kind == t["direction"] else \
+                [c["name"] for c in allowed_categories(P.store.list_categories(), kind)]
             idx = choices.index(item["suggested_category"]) if item["suggested_category"] in choices else 0
-            choice = b.selectbox("Category", choices, index=idx, key=f"c_{item['thread_id']}_{item['suggested_category']}")
+            choice = b.selectbox("Category", choices, index=idx, key=f"c_{item['thread_id']}_{kind}_{item['suggested_category']}")
             s, r, d = b.columns(3)
             if s.button("Save", key=f"s_{item['thread_id']}", type="primary", width="stretch"):
-                P.resolve_review(item["thread_id"], category=choice)
+                P.resolve_review(item["thread_id"], category=choice, direction=kind)
                 st.rerun()
             if r.button("Ask LLM", key=f"r_{item['thread_id']}", width="stretch", disabled=busy,
                         help="Let the LLM categorize this one again"):

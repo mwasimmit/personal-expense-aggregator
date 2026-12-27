@@ -54,6 +54,7 @@ class PipelineState(TypedDict, total=False):
     extracted: dict | None    # raw fields before validation
     parse_method: str | None  # regex | llm | manual
     force_review: bool        # set when an LLM answer failed a grounding check
+    direction_unsure: bool    # the text doesn't say if money came in or went out: ask the user
     retry: bool               # the user asked to categorize a review item again (LLM back on)
     llm_failed: bool          # the last categorize step could not reach the LLM
     transaction: dict | None  # validated Transaction (JSON-safe)
@@ -129,6 +130,9 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
             fields["direction"] = worded
             if worded == "debit" and fields.get("mode") == "Account Credit":
                 fields["mode"] = None
+        elif not worded:  # only the model's guess: a wrong one turns spending into income
+            force_review = True
+            notes.append("the text doesn't say money in or out -> needs review")
         cur = (fields.get("currency") or "").upper()
         if not cur or cur not in text.upper():
             fields["currency"] = prof.currency if prof else cfg.currency
@@ -150,7 +154,7 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
             store.add_llm_sample(key, text, extracted)
             trace.append(f"llm_extract: saved as profile sample for '{key}'")
         return {"extracted": extracted,
-                "parse_method": "llm", "force_review": force_review, "trace": trace}
+                "parse_method": "llm", "force_review": force_review, "direction_unsure": not worded, "trace": trace}
 
     def validate(state: PipelineState) -> dict:
         fields = dict(state.get("manual") or state.get("extracted") or {})
@@ -237,6 +241,7 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
             "transaction": txn,
             "suggested_category": txn.get("category"),
             "reason": txn.get("category_reason"),
+            "direction_unsure": bool(state.get("direction_unsure")),
             "choices": [c["name"] for c in cat.allowed_categories(store.list_categories(), txn["direction"])],
         })
         if decision.get("discard"):
@@ -244,6 +249,10 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
         if decision.get("retry"):
             return {"retry": True, "trace": ["human_review: categorize again"]}
         txn = dict(txn)
+        if decision.get("direction") in ("debit", "credit") and decision["direction"] != txn["direction"]:
+            txn["direction"] = decision["direction"]
+            if txn["direction"] == "debit" and txn.get("mode") == "Account Credit":
+                txn["mode"] = None
         txn.update(category=decision["category"], category_source="user",
                    category_confidence=1.0, category_reason="confirmed by you")
         return {"transaction": txn, "trace": [f"human_review: {decision['category']}"]}
