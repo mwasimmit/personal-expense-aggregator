@@ -70,13 +70,19 @@ def _as_date(value) -> date | None:
 def check_date(model_date, text: str, arrived=None) -> tuple[date | None, str | None]:
     """The date to store for a model-read alert, and a note when it differs from the model's.
 
-    * the model's date, if the text really says it;
+    * the model's date, if the text really says it (day and month swapped when only
+      that matches the day the message arrived);
     * else the date in the text nearest to when the message arrived (the first one
       if the arrival is unknown);
     * else None: the caller uses when the message arrived."""
     given, arrived = _as_date(model_date), _as_date(arrived)
     written = dates_in_text(text, arrived)
     if given and given in written:
+        # "12/03/26" read as 12 March, but the message arrived on 3 December: the other way round.
+        if arrived and given.day <= 12 and abs((given - arrived).days) > 1:
+            swapped = date(given.year, given.day, given.month)
+            if swapped in written and abs((swapped - arrived).days) <= 1:
+                return swapped, f"date {given} read the wrong way round -> {swapped}"
         return given, None
     if not written:
         return None, ("no date in text -> date the message arrived" if given else None)

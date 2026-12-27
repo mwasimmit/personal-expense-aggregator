@@ -75,8 +75,11 @@ class Pipeline:
     def pending_reviews(self) -> list[dict]:
         return self.store.list_pending_reviews()
 
-    def resolve_review(self, thread_id: str, category: str | None = None, discard: bool = False) -> dict:
-        return self.resolve_review_decision(thread_id, {"discard": True} if discard else {"category": category})
+    def resolve_review(self, thread_id: str, category: str | None = None, discard: bool = False,
+                       direction: str | None = None) -> dict:
+        """`direction` ("debit" / "credit") corrects which way the money moved."""
+        return self.resolve_review_decision(
+            thread_id, {"discard": True} if discard else {"category": category, "direction": direction})
 
     def resolve_review_decision(self, thread_id: str, decision: dict) -> dict:
         result = self._run(Command(resume=decision), thread_id)

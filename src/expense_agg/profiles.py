@@ -24,12 +24,21 @@ from .models import strip_long_numbers
 DEBIT_WORDS = re.compile(r"\b(?:sent|paid|debited|deducted|withdrawn|withdrawal|spent|charged|purchase[d]?"
                          r"|transferred to|payment of|used for)\b", re.IGNORECASE)
 CREDIT_WORDS = re.compile(r"\b(?:received|credited|deposited|refund(?:ed)?|reversed|reversal)\b", re.IGNORECASE)
+# Wordings without any of those words, tried after them.
+#   "Your transaction of PKR 1700.00 with SOME SHOP was successful", "Your payment against ...",
+#   "INWARD CLEARING VIA CHEQUE" (a cheque you wrote was cashed)
+DEBIT_PHRASES = re.compile(r"\btransaction of\s+(?:[A-Z]{2,3}\.?\s*)?\d[\d,]*(?:\.\d+)?\s+(?:with|at|to)\b"
+                           r"|\byour payment\b|\binward clearing\b|\btransaction debit\b"
+                           r"|\bcard\b[^\n]{0,20}?\bused\b", re.IGNORECASE)
+#   "JazzCash has added Rs 50.00 in your Mobile Account", "TRANSACTION CREDIT of PKR ..."
+CREDIT_PHRASES = re.compile(r"\badded\b[^\n]{0,40}?\b(?:to|in|into) your\b|\btransaction credit\b", re.IGNORECASE)
 _AMOUNT_IN_TEXT = re.compile(r"(?:PKR|Rs\.?|USD|EUR|GBP|AED|SAR|INR)\s?\d[\d,]*(?:\.\d+)?", re.IGNORECASE)
 
 
 def direction_from_words(text: str) -> str | None:
     """'debit' / 'credit' from the sentence holding the first amount (else the
-    whole text); the earliest direction word wins. None when there is none."""
+    whole text); the earliest direction word wins, then a known phrase. None when
+    the text doesn't say."""
     m = _AMOUNT_IN_TEXT.search(text)
     scopes = [text]
     if m:
@@ -42,6 +51,10 @@ def direction_from_words(text: str) -> str | None:
             if d and (not c or d.start() < c.start()):
                 return "debit"
             return "credit"
+    if DEBIT_PHRASES.search(text):
+        return "debit"
+    if CREDIT_PHRASES.search(text):
+        return "credit"
     return None
 
 
