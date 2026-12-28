@@ -27,7 +27,7 @@ from pydantic import ValidationError
 
 from . import categorize as cat
 from .config import AppConfig
-from .dates import check_date
+from .dates import check_date, swapped_date
 from .db import Store
 from .models import Transaction, merchant_key, sender_key
 from .profiles import BankProfile, ParseError, direction_from_words, find_profile
@@ -89,7 +89,11 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
             fields = prof.parse(text)
         except ParseError as exc:
             return {"errors": [f"regex_parse: {exc}"], "trace": ["regex_parse: failed -> LLM fallback"]}
-        return {"extracted": fields, "parse_method": "regex", "trace": ["regex_parse: ok"]}
+        note = ""
+        if swapped := swapped_date(fields.get("txn_date"), text, state.get("received_at")):
+            note = f" (date {fields['txn_date']} read the wrong way round -> {swapped})"
+            fields["txn_date"] = swapped.isoformat()
+        return {"extracted": fields, "parse_method": "regex", "trace": ["regex_parse: ok" + note]}
 
     def llm_extract(state: PipelineState) -> dict:
         try:
@@ -165,6 +169,8 @@ def build_graph(cfg: AppConfig, store: Store, llm, profiles: list[BankProfile], 
                 fields["txn_date"] = received[:10]
                 if not fields.get("txn_time") and len(received) >= 16:
                     fields["txn_time"] = received[11:16]
+            if state.get("origin") == "sms":
+                fields["received_at"] = received
         fields["origin"] = state.get("origin", "email")
         fields["source_id"] = state.get("source_id")
         try:

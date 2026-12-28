@@ -57,3 +57,31 @@ def test_stored_rows_with_a_date_not_in_their_message_are_listed_and_fixed(make_
     assert fix_dates(p.store, {bad: date(2026, 9, 12)}) == 1
     assert p.store.get_transaction(bad)["txn_date"] == "2026-09-12"
     assert wrong_dates(p.store) == []
+
+
+SWAPPED = "Wallet has added Rs 5.00 to your Account. As of 08/11/2026 at 15:31:18 your balance is Rs 10.00."
+
+
+def test_swapped_date_of_an_old_row_is_found_after_importing_the_file_again(make_pipeline):
+    read = extraction(amount=5.0, currency="PKR", direction="credit", date="2026-08-11", time="15:31")
+    p = make_pipeline(FakeLLM(read, category="Other Income", confidence=0.95))
+    df = pd.DataFrame({"DateTime": ["08/11/2026 15:31"], "Contact": ["8558"], "Content": [SWAPPED]})
+    cols = detect_message_columns(list(df.columns))
+    import_messages(p, df, cols)
+    # As stored by an older version: wrong way round, arrival unknown.
+    p.store.conn.execute("UPDATE transactions SET txn_date='2026-08-11', received_at=NULL")
+    assert wrong_dates(p.store) == []                             # both readings are in the text
+    assert import_messages(p, df, cols)["already_processed"] == 1
+    [row] = wrong_dates(p.store)
+    assert (row["stored"], row["fix"], row["other"]) == (date(2026, 8, 11), date(2026, 11, 8), "2026-08-11")
+    fix_dates(p.store, {row["id"]: row["fix"]})
+    assert wrong_dates(p.store) == []
+
+
+def test_new_sms_keeps_its_arrival_and_gets_the_right_date(make_pipeline):
+    read = extraction(amount=5.0, currency="PKR", direction="credit", date="2026-08-11", time="15:31")
+    p = make_pipeline(FakeLLM(read, category="Other Income", confidence=0.95))
+    df = pd.DataFrame({"DateTime": ["08/11/2026 15:31"], "Contact": ["8558"], "Content": [SWAPPED]})
+    import_messages(p, df, detect_message_columns(list(df.columns)))
+    row = p.store.conn.execute("SELECT txn_date, received_at FROM transactions").fetchone()
+    assert tuple(row) == ("2026-11-08", "2026-11-08T15:31")

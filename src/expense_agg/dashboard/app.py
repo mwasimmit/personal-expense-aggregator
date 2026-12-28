@@ -399,7 +399,7 @@ def transactions():
     plan = plan_edits(table, edited, account_ids if account_ids else None)
 
     def save(plan) -> None:
-        st.session_state["txn_saved"] = describe_saved(apply_edits(P.store, plan, edited))
+        st.session_state["txn_saved"] = (describe_saved(apply_edits(P.store, plan, edited)), datetime.now())
         st.session_state.pop("txn_confirm_delete", None)
         st.rerun()
 
@@ -423,8 +423,13 @@ def transactions():
                     st.session_state.pop("txn_confirm_delete")
                     st.rerun()
 
-    if saved := st.session_state.pop("txn_saved", None):
-        st.success(saved, icon=":material/check:")
+    # Not popped on first sight: after a save the table can trigger one more rerun, which would
+    # wipe the message at once. It stays until the next edit, or for 30 seconds.
+    if saved := st.session_state.get("txn_saved"):
+        if plan or (datetime.now() - saved[1]).total_seconds() > 30:
+            st.session_state.pop("txn_saved")
+        else:
+            st.success(saved[0], icon=":material/check:")
     c1, c2, c3, _ = st.columns([1, 1, 1, 3])
     if c1.button("Save changes", type="primary"):
         if plan.deletes:
@@ -1450,11 +1455,13 @@ def wrong_dates_section() -> None:
         st.success(f"Fixed the date of {done} transaction(s).")
     rows = wrong_dates(P.store)
     if not rows:
-        st.caption("None found: every transaction's date is the one written in its message.")
+        st.caption("None found: every transaction's date is the one written in its message. Import an SMS file "
+                   "again to also check older rows against the day each SMS arrived (nothing is added twice).")
         return
     st.write(f"**{len(rows)}** transaction(s) have a date that isn't written in their message, usually because "
-             "the local model guessed (often the day you imported). **Use** is the date in the message. A date "
-             "like 12/09/2026 is read day-first (12 Sep); the other reading is shown, and you can change **Use**. "
+             "the local model guessed (often the day you imported), or its day and month were swapped. **Use** is "
+             "the date in the message. A date like 12/09/2026 is matched to when the SMS arrived, else read "
+             "day-first (12 Sep); the other reading is shown, and you can change **Use**. "
              "Untick any row to keep its date.")
     table = pd.DataFrame(rows)
     table.insert(0, "change", True)

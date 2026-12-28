@@ -67,6 +67,16 @@ def _as_date(value) -> date | None:
         return None
 
 
+def swapped_date(given, text: str, arrived) -> date | None:
+    """The same date with day and month swapped, when only that is written in the text and
+    matches the day the message arrived ("12/03/26" read as 12 March, arrived 3 December)."""
+    given, arrived = _as_date(given), _as_date(arrived)
+    if not given or not arrived or given.day > 12 or abs((given - arrived).days) <= 1:
+        return None
+    swapped = date(given.year, given.day, given.month)
+    return swapped if abs((swapped - arrived).days) <= 1 and swapped in dates_in_text(text, arrived) else None
+
+
 def check_date(model_date, text: str, arrived=None) -> tuple[date | None, str | None]:
     """The date to store for a model-read alert, and a note when it differs from the model's.
 
@@ -78,11 +88,8 @@ def check_date(model_date, text: str, arrived=None) -> tuple[date | None, str | 
     given, arrived = _as_date(model_date), _as_date(arrived)
     written = dates_in_text(text, arrived)
     if given and given in written:
-        # "12/03/26" read as 12 March, but the message arrived on 3 December: the other way round.
-        if arrived and given.day <= 12 and abs((given - arrived).days) > 1:
-            swapped = date(given.year, given.day, given.month)
-            if swapped in written and abs((swapped - arrived).days) <= 1:
-                return swapped, f"date {given} read the wrong way round -> {swapped}"
+        if swapped := swapped_date(given, text, arrived):
+            return swapped, f"date {given} read the wrong way round -> {swapped}"
         return given, None
     if not written:
         return None, ("no date in text -> date the message arrived" if given else None)
@@ -92,19 +99,24 @@ def check_date(model_date, text: str, arrived=None) -> tuple[date | None, str | 
 
 
 def wrong_dates(store) -> list[dict]:
-    """Stored transactions whose date is not one written in their alert text.
-    'fix' is the date in the text, read day-first when it could be either way."""
+    """Stored transactions whose date is not one written in their alert text, or was read
+    with day and month swapped (known when the arrival is). 'fix' is the date in the text:
+    the one nearest to the arrival, else read day-first."""
     rows = store.conn.execute(
-        "SELECT id, txn_date, txn_time, amount, direction, merchant, bank, origin, source_text FROM transactions "
+        "SELECT id, txn_date, txn_time, amount, direction, merchant, bank, origin, source_text, received_at FROM transactions "
         "WHERE source_text IS NOT NULL AND source_text != '' ORDER BY txn_date DESC").fetchall()
     out = []
     for r in rows:
         stored = _as_date(r["txn_date"])
         written = dates_in_text(r["source_text"], stored)
-        if not written or stored in written:
+        if stored in written:
+            fix = swapped_date(stored, r["source_text"], r["received_at"])
+        else:
+            fix = check_date(stored, r["source_text"], r["received_at"])[0]
+        if not fix:
             continue
-        out.append({"id": r["id"], "stored": stored, "fix": written[0],
-                    "other": ", ".join(d.isoformat() for d in written[1:]) or None,
+        out.append({"id": r["id"], "stored": stored, "fix": fix,
+                    "other": ", ".join(d.isoformat() for d in written if d != fix) or None,
                     "time": r["txn_time"], "amount": r["amount"], "direction": r["direction"],
                     "merchant": r["merchant"], "bank": r["bank"], "origin": r["origin"],
                     "message": r["source_text"]})
