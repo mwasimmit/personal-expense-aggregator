@@ -47,10 +47,12 @@ class Pipeline:
                      source_id: str | None = None, origin: str = "email", received_at: str | None = None,
                      source_name: str | None = None) -> dict:
         """Process one email/SMS body. Safe to call twice: the second run is a no-op, except
-        that a `source_name` (bank / wallet name) is given to its stored row if it had none.
+        that its stored row gets the `source_name` (bank / wallet name) and arrival time if it had none.
         `source_name` names transactions the local model reads; a parser's own name wins."""
         source_id = source_id or "text:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         if self.store.is_processed(source_id):
+            if received_at:
+                self.store.note_arrival(source_id, received_at)
             named = self.store.name_source(source_id, source_name) if source_name else 0
             return {"status": "already_processed", "named": named}
         thread_id = f"msg:{source_id}"

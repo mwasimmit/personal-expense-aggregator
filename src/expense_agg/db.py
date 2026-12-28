@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     balance_after       REAL,
     account_id          INTEGER,               -- your account (accounts.id) it belongs to
     account_source      TEXT,                  -- rule | user: who linked it
+    received_at         TEXT,                  -- when the SMS arrived (ISO)
     created_at          TEXT NOT NULL,
     updated_at          TEXT
 );
@@ -139,7 +140,8 @@ TXN_COLUMNS = [
     "id", "txn_date", "txn_time", "amount", "currency", "direction", "account", "mode",
     "merchant", "description", "reference", "bank", "category", "category_source",
     "category_confidence", "category_reason", "origin", "source_id", "notes",
-    "source_text", "balance_after", "account_id", "account_source", "created_at", "updated_at",
+    "source_text", "balance_after", "account_id", "account_source", "received_at",
+    "created_at", "updated_at",
 ]
 
 
@@ -166,6 +168,7 @@ class Store:
             ("transactions", "balance_after REAL"),  # balance the alert reports, if any
             ("transactions", "account_id INTEGER"),
             ("transactions", "account_source TEXT"),
+            ("transactions", "received_at TEXT"),
         ]:
             try:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
@@ -270,6 +273,12 @@ class Store:
                               (name, source_id)).rowcount
         self.conn.commit()
         return n
+
+    def note_arrival(self, source_id: str, received_at: str) -> None:
+        """Remember when this message arrived, for a row stored before that was kept."""
+        self.conn.execute("UPDATE transactions SET received_at=? WHERE source_id=? AND received_at IS NULL",
+                          (received_at, source_id))
+        self.conn.commit()
 
     def delete_transaction(self, txn_id: str) -> None:
         self.conn.execute("DELETE FROM transactions WHERE id=?", (txn_id,))

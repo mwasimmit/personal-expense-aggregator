@@ -312,7 +312,9 @@ schtasks /Create /TN "ExpenseAggFetch" /SC MINUTE /MO 30 /TR "\"C:\code\personal
   written in the message; otherwise the message's own date is used (a date
   like 12/09/2026 is matched to when the SMS arrived). To fix rows imported
   before this check, use Settings → Data → *Dates that don't match their
-  message*. Whether money came in or went out is read from the wording
+  message*. It also finds dates with day and month swapped, by comparing them
+  with the day the SMS arrived; for rows imported before that day was stored,
+  import the same SMS file again first. Whether money came in or went out is read from the wording
   (sent, paid, received, "transaction of PKR 500 with SHOP"...). If a message
   doesn't say, it waits in **Review**, where you pick the type. To correct a
   stored one, change **Type** (and the category) on the Transactions page and
