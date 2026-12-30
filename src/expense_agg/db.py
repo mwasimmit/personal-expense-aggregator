@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     account_id          INTEGER,               -- your account (accounts.id) it belongs to
     account_source      TEXT,                  -- rule | user: who linked it
     received_at         TEXT,                  -- when the SMS arrived (ISO)
+    report_month        TEXT,                  -- YYYY-MM it counts in, when you moved it (else its own month)
     created_at          TEXT NOT NULL,
     updated_at          TEXT
 );
@@ -140,7 +141,7 @@ TXN_COLUMNS = [
     "id", "txn_date", "txn_time", "amount", "currency", "direction", "account", "mode",
     "merchant", "description", "reference", "bank", "category", "category_source",
     "category_confidence", "category_reason", "origin", "source_id", "notes",
-    "source_text", "balance_after", "account_id", "account_source", "received_at",
+    "source_text", "balance_after", "account_id", "account_source", "received_at", "report_month",
     "created_at", "updated_at",
 ]
 
@@ -169,6 +170,7 @@ class Store:
             ("transactions", "account_id INTEGER"),
             ("transactions", "account_source TEXT"),
             ("transactions", "received_at TEXT"),
+            ("transactions", "report_month TEXT"),
         ]:
             try:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")

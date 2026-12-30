@@ -43,6 +43,13 @@ def _rows(df: pd.DataFrame | None, limit: int = MAX_ROWS) -> list[dict]:
     return json.loads(out.to_json(orient="records", force_ascii=False))
 
 
+def _with_moved(df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
+    """These columns, plus the month a row counts in when the user moved any to another month."""
+    if df["report_month"].notna().any():
+        return df[[*cols, "report_month"]].rename(columns={"report_month": "counted_in_month"})
+    return df[cols]
+
+
 def _json(payload: dict) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str)
 
@@ -157,7 +164,7 @@ def make_tools(store: Store, today: date | None = None):
             rows = rows[rows["category"].str.lower() == category.lower()]
         rows = rows.sort_values("amount", ascending=False)
         cols = ["txn_date", "amount", "merchant", "category", "mode"]
-        return _json({"period": p.as_dict(), "transactions": _rows(rows[cols], max(1, min(int(n), MAX_ROWS)))})
+        return _json({"period": p.as_dict(), "transactions": _rows(_with_moved(rows, cols), max(1, min(int(n), MAX_ROWS)))})
 
     @tool
     @safe
@@ -174,7 +181,7 @@ def make_tools(store: Store, today: date | None = None):
         return _json({"period": p.as_dict(), "count": int(len(df)),
                       "total_spent": round(float(an.spending(df)["amount"].sum()), 2),
                       "total_received": round(float(an.income(df)["amount"].sum()), 2),
-                      "rows": _rows(df.sort_values("txn_date", ascending=False)[cols])})
+                      "rows": _rows(_with_moved(df.sort_values("txn_date", ascending=False), cols))})
 
     @tool
     @safe

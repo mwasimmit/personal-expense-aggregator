@@ -7,6 +7,7 @@ edited table asks for, `apply_edits` writes it to the store.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 import pandas as pd
@@ -33,6 +34,14 @@ def _blank(value: Any) -> Any:
 NO_ACCOUNT = "(none)"
 
 
+def month_choices(dates: pd.Series, moved: pd.Series, today: date | None = None, ahead: int = 3) -> list[str]:
+    """Months (YYYY-MM, newest first) a transaction can be counted in: from the month before
+    the first transaction to `ahead` months after today or the last one."""
+    last = max(pd.Timestamp(today or date.today()), dates.max()).to_period("M") + ahead
+    months = pd.period_range(dates.min().to_period("M") - 1, last, freq="M").strftime("%Y-%m")
+    return sorted({*months, *moved.dropna()}, reverse=True)
+
+
 def plan_edits(before: pd.DataFrame, edited: pd.DataFrame, account_ids: dict[str, int] | None = None) -> EditPlan:
     """Compare the table as shown (`before`) with the edited one. Both have an "id" column.
     `account_ids` maps account names to ids when the table has an "account_name" column."""
@@ -54,6 +63,10 @@ def plan_edits(before: pd.DataFrame, edited: pd.DataFrame, account_ids: dict[str
             updates["merchant"] = row["merchant"]
         if _blank(row.get("notes")) != _blank(old.get("notes")):
             updates["notes"] = _blank(row["notes"])
+        if "report_month" in row and _blank(row["report_month"]) != _blank(old["report_month"]):
+            chosen = _blank(row["report_month"])
+            own = pd.Timestamp(row["txn_date"]).strftime("%Y-%m")
+            updates["report_month"] = None if chosen == own else chosen
         if account_ids is not None and "account_name" in row and \
                 (_blank(row["account_name"]) or NO_ACCOUNT) != (_blank(old.get("account_name")) or NO_ACCOUNT):
             updates.update(account_id=account_ids.get(row["account_name"]), account_source="user")

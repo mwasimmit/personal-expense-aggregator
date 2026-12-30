@@ -170,7 +170,8 @@ def overview():
 
     this_month = date.today().strftime("%Y-%m")
     months = sorted(set(df["month"]) | {this_month}, reverse=True)
-    month = st.selectbox("Month", months, index=0, label_visibility="collapsed")
+    # Not simply the newest: you may have moved a transaction to next month.
+    month = st.selectbox("Month", months, index=months.index(this_month), label_visibility="collapsed")
     k = an.kpis(df, month)
 
     c1, c2, c3, c4 = st.columns(4)
@@ -358,19 +359,19 @@ def transactions():
     st.caption(f"{len(view)} transactions - spent {money(an.spending(view)['amount'].sum())}, "
                f"received {money(an.income(view)['amount'].sum())}")
     from expense_agg.accounts import list_accounts
-    from expense_agg.edits import NO_ACCOUNT
+    from expense_agg.edits import NO_ACCOUNT, month_choices
     account_ids = {a.name: a.id for a in list_accounts(P.store)}
     names_by_id = {v: k for k, v in account_ids.items()}
     table = view[["id", "txn_date", "txn_time", "direction", "amount", "category", "merchant", "mode",
-                  "bank", "account", "origin", "category_source", "notes"]].copy()
-    for col in ("txn_time", "bank", "account", "notes", "mode"):
-        table[col] = table[col].fillna("")
+                  "report_month", "bank", "account", "origin", "category_source", "notes"]].copy()
+    for col in ("txn_time", "bank", "account", "notes", "mode", "report_month"):
+        table[col] = table[col].astype(object).fillna("")
     if account_ids:  # which of your accounts it belongs to; you can change it
         table.insert(table.columns.get_loc("account"), "account_name",
                      view["account_id"].map(names_by_id).fillna(NO_ACCOUNT))
     table.insert(0, "delete", False)
     edited = st.data_editor(
-        table, hide_index=True, width="stretch", key="txn_editor",
+        table, hide_index=True, width="stretch", key="txn_editor", placeholder="",
         disabled=["id", "txn_date", "txn_time", "amount", "bank", "account", "origin", "category_source"],
         column_config={
             "id": None,
@@ -382,6 +383,11 @@ def transactions():
                 help="debit = money out, credit = money in. Correct it here if the alert was misread."),
             "merchant": "Merchant",
             "mode": "Paid with",
+            "report_month": st.column_config.SelectboxColumn(
+                "Count in month", options=month_choices(df["txn_date"], df["report_month"]),
+                format_func=lambda m: pd.Period(m, "M").strftime("%b %Y"),
+                help="Empty: counts in the month of its date. Pick another month to move it there in the "
+                     "monthly totals, charts and budgets; its date stays the same. Clear it to undo."),
             "account_name": st.column_config.SelectboxColumn(
                 "Account", options=[NO_ACCOUNT, *account_ids], required=True,
                 help="Your account or wallet (Settings -> Accounts). A change you make here is kept."),

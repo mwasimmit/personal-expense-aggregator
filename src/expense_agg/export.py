@@ -10,7 +10,7 @@ import pandas as pd
 from . import analytics as an
 from .db import Store
 
-EXPORT_COLUMNS = ["txn_date", "txn_time", "direction", "amount", "currency", "category", "merchant", "mode",
+EXPORT_COLUMNS = ["txn_date", "txn_time", "report_month", "direction", "amount", "currency", "category", "merchant", "mode",
                   "account", "bank", "description", "reference", "origin", "category_source", "notes", "id"]
 
 

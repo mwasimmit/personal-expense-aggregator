@@ -4,6 +4,8 @@ Q&A agent's tools. Plain pandas, no LLM: numbers must be exact.
 Conventions
 * Spending = debits whose category kind is not "transfer".
 * Income   = credits whose category kind is not "transfer".
+* Month    = the month of its date, unless you chose another one ("Count in month"). The date
+  itself never changes: day and week periods, accounts and duplicate checks use the real one.
 * Cash as a pocket wallet (see cash.py): withdrawals from its start date count as transfers.
 """
 
@@ -27,7 +29,7 @@ def load_frame(store: Store, start: str | None = None, end: str | None = None, c
         df["month"] = pd.Series(dtype=str)
         df["kind"] = pd.Series(dtype=str)
         return df
-    df["month"] = df["txn_date"].dt.strftime("%Y-%m")
+    df["month"] = df["report_month"].fillna(df["txn_date"].dt.strftime("%Y-%m"))
     df["kind"] = df["category"].map(kinds).fillna("expense")
     cash = cash or cash_mod.get_settings(store)
     if cash.wallet:  # withdrawals only fill your pocket; the cash purchases are the spending
@@ -129,7 +131,8 @@ def _usual_name(names: pd.Series) -> str:
 
 
 def in_period(df: pd.DataFrame, period) -> pd.DataFrame:
-    """Rows within a periods.Period."""
+    """Rows within a periods.Period. A row you moved to another month follows that month
+    in periods made of months ("last_month", "2026"), and its date in the others."""
     if df.empty:
         return df
     keep = pd.Series(True, index=df.index)
@@ -137,6 +140,13 @@ def in_period(df: pd.DataFrame, period) -> pd.DataFrame:
         keep &= df["txn_date"].dt.date >= period.start
     if period.end:
         keep &= df["txn_date"].dt.date <= period.end
+    if period.by_month and (moved := df["report_month"].notna()).any():
+        inside = pd.Series(True, index=df.index)
+        if period.start:
+            inside &= df["month"] >= month_of(period.start)
+        if period.end:
+            inside &= df["month"] <= month_of(period.end)
+        keep = keep.where(~moved, inside)
     return df[keep]
 
 
