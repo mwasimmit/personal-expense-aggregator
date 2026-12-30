@@ -131,7 +131,11 @@ Your browser opens the dashboard. Its pages:
 * **Transactions**: search and filter; change a category in the table and press
   *Save changes*. The app remembers it for that merchant. Rows with **Delete**
   ticked are listed first and only deleted after you confirm; a message then
-  says what was changed and deleted.
+  says what was changed and deleted. To count a transaction in another month
+  (e.g. a salary received on 30 December that is for January), pick it under
+  **Count in month**: monthly totals, charts, budgets, the Excel report and
+  *Ask* use that month, while the date itself stays as in the message. Clear
+  the cell to undo.
 * **Review**: transactions the agent was unsure about. Pick a category and
   press Save.
 * **Add**: a manual form, or paste an SMS/email.
